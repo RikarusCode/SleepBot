@@ -1,393 +1,157 @@
 // src/slash.js
-const {
-  SlashCommandBuilder,
-  REST,
-  Routes,
-} = require("discord.js");
+// Slash commands. These build the same requests as text messages do.
+const { SlashCommandBuilder, REST, Routes } = require("discord.js");
+const { parseClock, resolveZone, suggestZones } = require("./time");
+const { handleRequest, handleZone } = require("./checkin");
+const { HELP, toPayload, handleButton, resetLast, undoReset, sendExport, resolveTarget } = require("./commands");
 
-const { parseMessage } = require("./parse");
-const { handleGN, handleGM, handleRatingOnly, processPendingGNs } = require("./handlers/checkin");
-const { handleExport } = require("./commands/export");
-const { handleReset } = require("./commands/reset");
-const { handleUndo } = require("./commands/undo");
-const { resolveTargetUser } = require("./utils");
+// ---------- definitions ----------
+
+const rating = (text, required = false) => (o) =>
+  o.setName("rating").setDescription(text).setMinValue(1).setMaxValue(10).setRequired(required);
+const text = (name, description, required = false) => (o) =>
+  o.setName(name).setDescription(description).setRequired(required);
+const nap = (o) => o.setName("nap").setDescription("Is this a nap?");
+const zone = (description, required = false) => (o) =>
+  o.setName("timezone").setDescription(description).setAutocomplete(true).setRequired(required);
+const user = (o) => o.setName("user").setDescription("(Admin only) Do this for someone else");
+
+const JUST_THIS = "Only for this sleep. Use /tz to change your default";
 
 function buildSlashCommands() {
-  const commands = [];
-
-  // /gn
-  commands.push(
-    new SlashCommandBuilder()
-      .setName("gn")
-      .setDescription("Log good night / going to bed")
-      .addIntegerOption((option) =>
-        option
-          .setName("rating")
-          .setDescription("Evening energy rating 1–10")
-          .setRequired(false)
-          .setMinValue(1)
-          .setMaxValue(10),
-      )
-      .addStringOption((option) =>
-        option
-          .setName("time")
-          .setDescription("Bedtime override, e.g. 11pm or 23:15")
-          .setRequired(false),
-      )
-      .addStringOption((option) =>
-        option
-          .setName("note")
-          .setDescription("What you were doing (e.g. \"pset grinding\")")
-          .setRequired(false),
-      )
-      .addUserOption((option) =>
-        option
-          .setName("user")
-          .setDescription("(Admin only) User to log for")
-          .setRequired(false),
-      ),
-  );
-
-  // /gm
-  commands.push(
-    new SlashCommandBuilder()
-      .setName("gm")
-      .setDescription("Log good morning / waking up")
-      .addIntegerOption((option) =>
-        option
-          .setName("rating")
-          .setDescription("Morning energy rating 1–10")
-          .setRequired(false)
-          .setMinValue(1)
-          .setMaxValue(10),
-      )
-      .addStringOption((option) =>
-        option
-          .setName("time")
-          .setDescription("Wake time override, e.g. 9am or 07:30")
-          .setRequired(false),
-      )
-      .addStringOption((option) =>
-        option
-          .setName("note")
-          .setDescription("How you slept / context (e.g. \"slept poorly\")")
-          .setRequired(false),
-      )
-      .addUserOption((option) =>
-        option
-          .setName("user")
-          .setDescription("(Admin only) User to log for")
-          .setRequired(false),
-      ),
-  );
-
-  // /rate – standalone rating (!1–!10)
-  commands.push(
-    new SlashCommandBuilder()
-      .setName("rate")
-      .setDescription("Add a standalone energy rating (evening or morning)")
-      .addIntegerOption((option) =>
-        option
-          .setName("value")
-          .setDescription("Rating 1–10")
-          .setRequired(true)
-          .setMinValue(1)
-          .setMaxValue(10),
-      )
-      .addUserOption((option) =>
-        option
-          .setName("user")
-          .setDescription("(Admin only) User to log for")
-          .setRequired(false),
-      ),
-  );
-
-  // /export
-  commands.push(
-    new SlashCommandBuilder()
-      .setName("export")
-      .setDescription("Export all completed sessions as CSV (DM)"),
-  );
-
-  // /reset
-  commands.push(
-    new SlashCommandBuilder()
-      .setName("reset")
-      .setDescription("Reset your last entry or (admin) wipe all data")
-      .addStringOption((option) =>
-        option
-          .setName("scope")
-          .setDescription("What to reset")
-          .setRequired(true)
-          .addChoices(
-            { name: "last", value: "last" },
-            { name: "all (admin only)", value: "all" },
-          ),
-      )
-      .addUserOption((option) =>
-        option
-          .setName("user")
-          .setDescription("(Admin only) User to reset for")
-          .setRequired(false),
-      ),
-  );
-
-  // /undo
-  commands.push(
-    new SlashCommandBuilder()
-      .setName("undo")
-      .setDescription("Undo your most recent reset"),
-  );
-
-  return commands;
+  const make = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description);
+  return [
+    make("gn", "Going to bed")
+      .addStringOption(text("time", "If it wasn't just now, e.g. 11pm"))
+      .addBooleanOption(nap)
+      .addIntegerOption(rating("How energetic were you today? 1-10"))
+      .addStringOption(text("note", "What you were up to"))
+      .addStringOption(zone(JUST_THIS))
+      .addUserOption(user),
+    make("gm", "Waking up")
+      .addStringOption(text("time", "If it wasn't just now, e.g. 7:30am"))
+      .addIntegerOption(rating("How energetic do you feel now? 1-10"))
+      .addStringOption(text("note", "How you slept"))
+      .addStringOption(zone(JUST_THIS))
+      .addUserOption(user),
+    make("slept", "Log a whole night or nap at once")
+      .addStringOption(text("from", "When you fell asleep, e.g. 11pm", true))
+      .addStringOption(text("to", "When you woke up, e.g. 7am", true))
+      .addBooleanOption(nap)
+      .addIntegerOption(rating("How energetic did you feel on waking? 1-10"))
+      .addStringOption(text("note", "How you slept"))
+      .addStringOption(zone(JUST_THIS))
+      .addUserOption(user),
+    make("rate", "Rate your latest gn or gm")
+      .addIntegerOption(rating("Energy, 1-10", true))
+      .addUserOption(user),
+    make("tz", "See or change your time zone")
+      .addStringOption(zone("Your new default time zone"))
+      .addUserOption(user),
+    make("reset", "Remove your latest entry").addUserOption(user),
+    make("undo", "Bring back the entry you just reset").addUserOption(user),
+    make("export", "Get everyone's sleep data as a CSV in a DM"),
+    make("help", "How to use SleepBot"),
+  ];
 }
 
 async function registerSlashCommands(client, token, guildId) {
-  const commands = buildSlashCommands().map((cmd) => cmd.toJSON());
-
+  const body = buildSlashCommands().map((c) => c.toJSON());
   const rest = new REST({ version: "10" }).setToken(token);
-
   if (guildId) {
-    // When using guild-specific commands, clear any old global commands to avoid duplicates
-    try {
-      await rest.put(Routes.applicationCommands(client.user.id), { body: [] });
-      console.log("🧹 Cleared global application commands");
-    } catch (err) {
-      console.error("Failed to clear global commands (safe to ignore in dev):", err);
-    }
-
-    // Fast install for a single guild (updates immediately)
-    await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
-      body: commands,
-    });
-    console.log(`✅ Registered slash commands for guild ${guildId}`);
+    // Server commands update instantly. Clear global ones so nothing shows twice.
+    await rest.put(Routes.applicationCommands(client.user.id), { body: [] });
+    await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), { body });
   } else {
-    // Global commands (can take up to ~1 hour to appear)
-    await rest.put(Routes.applicationCommands(client.user.id), {
-      body: commands,
-    });
-    console.log("✅ Registered global slash commands");
+    await rest.put(Routes.applicationCommands(client.user.id), { body });
   }
 }
 
-function makeMessageAdapterFromInteraction(interaction) {
-  // Adapter that looks like a Message enough for existing handlers/utils
-  return {
-    id: interaction.id,
-    author: interaction.user,
-    user: interaction.user, // For resolveTargetUser
-    channelId: interaction.channelId,
-    guild: interaction.guild, // For resolveTargetUser
-    reply: async (content) => {
-      if (interaction.replied || interaction.deferred) {
-        return interaction.followUp({ content });
-      }
-      return interaction.reply({ content });
-    },
-    react: async () => {
-      // No reactions for slash commands – no-op to keep handlers working
-      return;
-    },
-    channel: {
-      id: interaction.channelId,
-      send: async (content) => {
-        if (interaction.replied || interaction.deferred) {
-          return interaction.followUp({ content });
-        }
-        return interaction.reply({ content });
-      },
-    },
+// ---------- handling ----------
+
+// Returns a request for checkin.js, or { problem } if an option can't be read.
+function buildRequest(interaction) {
+  const { options, commandName } = interaction;
+  if (commandName === "rate") {
+    return { kind: "RATING", rating: options.getInteger("rating"), label: `/rate ${options.getInteger("rating")}` };
+  }
+
+  const request = {
+    kind: commandName.toUpperCase(),
+    nap: options.getBoolean("nap") || false,
+    rating: options.getInteger("rating"),
+    note: options.getString("note")?.replace(/\s+/g, " ").trim() || null,
+    zone: null,
+    label: `/${[commandName, ...options.data.filter((o) => o.name !== "user").map((o) => `${o.name}:${o.value}`)].join(" ")}`,
   };
-}
 
-async function handleSlashInteraction(interaction, db, defaultTz, adminUserId, sleepChannelId) {
-  try {
-    if (!interaction.isChatInputCommand()) return;
-    if (sleepChannelId && interaction.channelId !== sleepChannelId) return;
-
-    // Keep GN pending cleanup logic consistent with text commands
-    processPendingGNs(db, defaultTz);
-
-    let userId = interaction.user.id;
-    let username = interaction.user.username;
-
-    // Check for admin targeting (user option)
-    const targetUserOption = interaction.options.getUser("user");
-    if (targetUserOption) {
-      // Check if requester is admin
-      if (!adminUserId || interaction.user.id !== adminUserId) {
-        await interaction.reply({ content: "❌ You don't have permission to use the user parameter.", ephemeral: true });
-        return;
-      }
-      userId = targetUserOption.id;
-      username = targetUserOption.username;
-      console.log(`[ADMIN SLASH] ${interaction.user.username} (${interaction.user.id}) executing ${interaction.commandName} for ${username} (${userId})`);
-    }
-
-    const messageLike = makeMessageAdapterFromInteraction(interaction);
-
-    if (interaction.commandName === "gn") {
-      // Extract and normalize rating (handle !5 format)
-      let rating = interaction.options.getInteger("rating");
-      if (rating == null) {
-        const ratingStr = interaction.options.getString("rating")?.trim();
-        if (ratingStr) {
-          const ratingMatch = ratingStr.match(/^!?\s*([1-9]|10)$/);
-          if (ratingMatch) rating = Number(ratingMatch[1]);
-        }
-      }
-
-      // Extract and normalize time (handle (9am) format)
-      let time = interaction.options.getString("time")?.trim();
-      if (time) {
-        // Remove parentheses if user included them
-        time = time.replace(/^\(|\)$/g, "").trim();
-      }
-
-      // Extract and normalize note (handle "note" format)
-      let note = interaction.options.getString("note")?.trim();
-      if (note) {
-        // Remove quotes if user included them (handles both regular and smart quotes)
-        note = note.replace(/^[""«»]|[""«»]$/g, "").trim();
-      }
-
-      let raw = "gn";
-      if (rating != null) raw += ` !${rating}`;
-      if (time) raw += ` (${time})`;
-      if (note) raw += ` "${note}"`;
-
-      const parsed = parseMessage(raw);
-      if (parsed.kind !== "GN" && parsed.kind !== "RATING_ONLY") {
-        await interaction.reply({ content: "I couldn't understand that `gn` command.", ephemeral: true });
-        return;
-      }
-
-      await handleGN(messageLike, parsed, userId, username, raw, db, defaultTz);
-
-      // Text handlers often only react; for slash we must send a visible response
-      if (!interaction.replied && !interaction.deferred) {
-        let replyText = "🌙 Logged good night.";
-        if (note) {
-          replyText += ` Note: ${note}`;
-        }
-        await interaction.reply({ content: replyText });
-      }
-      return;
-    }
-
-    if (interaction.commandName === "gm") {
-      // Extract and normalize rating (handle !5 format)
-      let rating = interaction.options.getInteger("rating");
-      if (rating == null) {
-        const ratingStr = interaction.options.getString("rating")?.trim();
-        if (ratingStr) {
-          const ratingMatch = ratingStr.match(/^!?\s*([1-9]|10)$/);
-          if (ratingMatch) rating = Number(ratingMatch[1]);
-        }
-      }
-
-      // Extract and normalize time (handle (9am) format)
-      let time = interaction.options.getString("time")?.trim();
-      if (time) {
-        // Remove parentheses if user included them
-        time = time.replace(/^\(|\)$/g, "").trim();
-      }
-
-      // Extract and normalize note (handle "note" format)
-      let note = interaction.options.getString("note")?.trim();
-      if (note) {
-        // Remove quotes if user included them (handles both regular and smart quotes)
-        note = note.replace(/^[""«»]|[""«»]$/g, "").trim();
-      }
-
-      let raw = "gm";
-      if (rating != null) raw += ` !${rating}`;
-      if (time) raw += ` (${time})`;
-      if (note) raw += ` "${note}"`;
-
-      const parsed = parseMessage(raw);
-      if (parsed.kind !== "GM") {
-        await interaction.reply({ content: "I couldn't understand that `gm` command.", ephemeral: true });
-        return;
-      }
-
-      await handleGM(messageLike, parsed, userId, username, raw, db, defaultTz);
-
-      if (!interaction.replied && !interaction.deferred) {
-        let replyText = "☀️ Logged good morning.";
-        if (note) {
-          replyText += ` Note: ${note}`;
-        }
-        await interaction.reply({ content: replyText });
-      }
-      return;
-    }
-
-    if (interaction.commandName === "rate") {
-      const value = interaction.options.getInteger("value");
-      const raw = `!${value}`;
-      const parsed = parseMessage(raw);
-      if (parsed.kind !== "RATING_ONLY") {
-        await interaction.reply({ content: "I couldn't understand that rating.", ephemeral: true });
-        return;
-      }
-
-      await handleRatingOnly(messageLike, parsed, userId, username, raw, db);
-
-      if (!interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: "✅ Logged rating.", ephemeral: true });
-      }
-      return;
-    }
-
-    if (interaction.commandName === "export") {
-      await handleExport(messageLike, db);
-
-      if (!interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: "📩 Export requested. Check your DMs.", ephemeral: true });
-      }
-      return;
-    }
-
-    if (interaction.commandName === "reset") {
-      const scope = interaction.options.getString("scope");
-      let raw = `!reset ${scope}`;
-      
-      // Add user parameter if specified
-      if (targetUserOption) {
-        raw += ` <@${targetUserOption.id}>`;
-      }
-      
-      await handleReset(messageLike, raw, db, adminUserId, interaction.client);
-
-      if (!interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: "♻️ Processed reset command.", ephemeral: true });
-      }
-      return;
-    }
-
-    if (interaction.commandName === "undo") {
-      await handleUndo(messageLike, db);
-
-      if (!interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: "✅ Processed undo command.", ephemeral: true });
-      }
-      return;
-    }
-  } catch (err) {
-    console.error("Error handling slash interaction:", err);
-    if (!interaction.replied && !interaction.deferred) {
-      try {
-        await interaction.reply({ content: "Something went wrong handling that command.", ephemeral: true });
-      } catch {
-        // ignore
-      }
-    }
+  const zoneText = options.getString("timezone");
+  if (zoneText) {
+    request.zone = resolveZone(zoneText);
+    if (!request.zone) return { problem: `I don't know the time zone "${zoneText}". Pick one from the list.` };
   }
+
+  const fields = commandName === "slept" ? { from: "bedClock", to: "wakeClock" } : { time: "clock" };
+  for (const [option, field] of Object.entries(fields)) {
+    const value = options.getString(option);
+    if (!value) continue;
+    const clock = parseClock(value.replace(/[()]/g, ""));
+    if (!clock) return { problem: `I couldn't read "${value}" as a time. Try 11pm or 7:30am.` };
+    if (clock.ambiguous && commandName === "slept") return { problem: `Is "${value}" am or pm? Add it, like 11pm.` };
+    request[field] = clock;
+  }
+  return request;
 }
 
-module.exports = {
-  registerSlashCommands,
-  handleSlashInteraction,
-};
+async function handleInteraction(interaction, { db, client, adminUserId, channelId }) {
+  if (interaction.isAutocomplete()) {
+    await interaction.respond(suggestZones(interaction.options.getFocused()));
+    return;
+  }
+  if (interaction.isButton()) {
+    await handleButton(interaction, db);
+    return;
+  }
+  if (!interaction.isChatInputCommand()) return;
 
+  const whisper = (content) => interaction.reply({ content, ephemeral: true });
+  if (interaction.channelId !== channelId) {
+    await whisper(`Please use me in <#${channelId}>.`);
+    return;
+  }
+
+  const who = await resolveTarget(
+    interaction.options.getUser("user")?.id, interaction.user, interaction.guild, client, adminUserId,
+  );
+  if (!who) {
+    await whisper("❌ Only the admin can do that for someone else.");
+    return;
+  }
+
+  switch (interaction.commandName) {
+    case "help":
+      return whisper(HELP);
+    case "export":
+      await interaction.deferReply({ ephemeral: true });
+      return interaction.editReply(await sendExport(interaction.user, db));
+    case "reset":
+      return interaction.reply(resetLast(db, who.id));
+    case "undo":
+      return interaction.reply(undoReset(db, who.id));
+    case "tz":
+      db.seeUser(who.id, who.username);
+      return interaction.reply(handleZone(db, who.id, interaction.options.getString("timezone")).text);
+  }
+
+  const request = buildRequest(interaction);
+  if (request.problem) return whisper(`⚠️ ${request.problem} Nothing was logged.`);
+  const reply = handleRequest(db, {
+    ...request,
+    userId: who.id,
+    username: who.username,
+    nowMs: interaction.createdTimestamp,
+  });
+  return interaction.reply(toPayload(reply, interaction.user.id));
+}
+
+module.exports = { buildSlashCommands, registerSlashCommands, handleInteraction };

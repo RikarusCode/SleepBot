@@ -1,229 +1,128 @@
 # SleepBot 💤
 
-> A Discord bot for effortless sleep tracking with natural language commands and intelligent session management. Simply say "good night" and "good morning" to begin recording your sleep patterns, energy levels, and habits.
+A Discord bot for tracking sleep with friends. Say `gn` when you go to bed and `gm` when you wake up.
 
-## 📖 Commands
+## Using it
 
-### Slash Commands
+| Send | What it does |
+|---|---|
+| `gn` / `gm` | Going to bed / waking up, right now |
+| `gn 11pm` / `gm 7:30am` | Same, if you forgot to say it at the time |
+| `slept 11pm - 7am` | Log a whole night at once |
+| `gn nap` | Start a nap. End it with a normal `gm` |
+| `!7` | Rate your energy (1-10) for your latest `gn` or `gm` |
+| `!tz CT` | Set your time zone. `!tz` shows it |
+| `!reset last` | Remove your latest entry. Repeat to go further back |
+| `!undo` | Bring back what you just reset |
+| `!export` | Get everyone's data as a CSV in a DM |
+| `!help` | Show the commands |
 
-| Command | Options | Description |
-|---------|---------|-------------|
-| `/gn` | `rating?`, `time?`, `note?`, `user?` | Log bedtime with optional evening rating, time override, and note. Admin can specify `user` to log for others. |
-| `/gm` | `rating?`, `time?`, `note?`, `user?` | Log wake time with optional morning rating, time override, and note. |
-| `/rate` | `value` (1–10), `user?` | Add a standalone energy rating (prioritizes morning, then evening). |
-| `/export` | – | Export all completed sessions to CSV (delivered via DM). |
-| `/reset` | `scope` (`last` \| `all`), `user?` | Reset last entry or wipe all data (admin only for `all`). |
-| `/undo` | – | Undo the most recent reset operation (stack-based). |
+Add extras to `gn`, `gm` or `slept` in any order:
 
-### Text Commands
-
-#### Check-ins
-- `gn` – Log bedtime (current time)
-- `gn (11pm)` – Log bedtime with time override
-- `gn !8` – Log bedtime with evening energy rating
-- `gn (11pm) !8 "studying"` – Full example with time, rating, and note
-- `gm` – Log wake time (current time)
-- `gm (9am)` – Log wake time with override
-- `gm !3 "slept poorly"` – Wake time with morning rating and note
-- `!5` – Standalone energy rating (1–10)
-
-#### Utility
-- `!export` – Export all sessions to CSV
-- `!reset last` – Reset your most recent entry
-- `!undo` – Undo the last reset
-- `!reset all` – Wipe all data (admin only)
-
-#### Admin Commands
-- `gn @user !7 (11pm)` – Log for another user
-- `!reset last @user` – Reset another user's entry
-
-## ✨ Features
-
-### 🎯 Dual Command Interface
-- **Slash Commands** – Modern, structured commands with autocomplete (`/gn`, `/gm`, `/rate`)
-- **Text Commands** – Natural language support (`gn`, `gm`, `!5`) for quick check-ins
-- Both interfaces work seamlessly together with the same underlying logic
-
-### ⏰ Flexible Time Tracking
-- Automatic timestamping or manual overrides
-- Retroactive logging for forgotten entries
-- Smart time parsing (handles `11pm`, `9:00 am`, `21:15`, and ambiguous formats)
-- Automatic correction of misinterpreted times (e.g., `11:45` PM vs AM)
-
-### 📊 Comprehensive Sleep Analytics
-- **Daily Sleep Aggregation** – Naps and main sleep combined per day for accurate averages
-- **Weekly Summaries** – Automatic Monday reports with averages, longest/shortest sessions, and energy ratings
-- **CSV Export** – Full data export via DM for personal analysis
-- **Multi-User Support** – Track multiple users in the same server
-
-### 🧠 Intelligent Session Management
-- **Smart Error Recovery** – Handles consecutive `gn` commands gracefully
-- **Pending Session Queue** – Automatically manages forgotten check-ins
-- **Retroactive Completion** – Match wake times to the correct bedtime session
-- **Automatic Cleanup** – Removes stale sessions after 1 hour
-
-### 💪 Energy & Context Tracking
-- **Evening Ratings** – Track how energetic you felt during the day (1–10)
-- **Morning Ratings** – Log how you feel when waking up
-- **Session Notes** – Add context like "pset grinding" or "slept poorly"
-- **Smart Prompts** – Prioritized reminders for missing data
-
-### 🔄 Data Management
-- **Undo System** – Stack-based undo for accidental resets
-- **Admin Controls** – Execute commands on behalf of other users
-- **Reset & Recovery** – Safely reset entries with full state restoration
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Node.js 18+
-- Discord Bot Token
-- A Discord server
-
-### Installation
-
-1. **Clone and install:**
-   ```bash
-   git clone https://github.com/RikarusCode/SleepBot.git
-   cd SleepBot
-   npm install
-   ```
-
-2. **Configure environment:**
-   Create a `.env` file:
-   ```env
-   DISCORD_TOKEN=your_bot_token_here
-   SLEEP_CHANNEL_ID=your_channel_id_here
-   DEFAULT_TZ=America/Los_Angeles
-   ADMIN_USER_ID=your_discord_user_id_here
-   GUILD_ID=your_server_id_here
-   ```
-
-3. **Run the bot:**
-   ```bash
-   npm start
-   ```
-
-### Discord Bot Setup
-
-1. Create a Discord application at [discord.com/developers](https://discord.com/developers/applications)
-2. Create a bot user and copy the token to `.env`
-3. Under **OAuth2 → URL Generator**, select:
-   - **Scopes:** `bot`, `applications.commands`
-   - **Bot Permissions:** Send Messages, Read Message History, Read Messages/View Channels
-4. Invite the bot using the generated URL
-
-## 🎨 Key Features Explained
-
-### Smart Time Parsing
-SleepBot intelligently handles various time formats and ambiguous inputs:
-
-```bash
-gn (11pm)        # 12-hour format
-gm (9:00 am)     # With minutes
-gn (21:15)       # 24-hour format
-gm (9)           # Ambiguous - inferred from context
+```
+gn 11pm ET !7 "long day"
 ```
 
-The bot automatically corrects misinterpreted times. For example, if you log `gn (11:45)` in the morning, it understands you meant 11:45 PM the previous night.
+- `!7` is an energy rating
+- `"long day"` is a note
+- `ET` is a time zone for this sleep only
 
-### Daily Sleep Aggregation
-SleepBot groups all sleep sessions by day, so naps and main sleep are combined:
+Everything also works as a slash command: `/gn`, `/gm`, `/slept`, `/rate`, `/tz`, `/reset`, `/undo`, `/export`, `/help`.
 
-- **Monday:** 8 hours (main) + 1 hour (nap) = **9 hours total**
-- **Tuesday:** 7 hours (main) = **7 hours total**
-- **Average:** 8 hours per day (not per session)
+## The rules
 
-Skipped days don't affect your average—only days with logged sleep are counted.
+The bot never guesses, and it always replies with exactly what it saved.
 
-### Intelligent Session Recovery
-When you forget to log a good morning:
+1. **Times need am or pm**, unless they are clearly 24-hour (`21:15`, `0:30`). If it's missing, the bot asks with two buttons.
+2. **A time means the last time it was that time.** It is never in the future. If it's coming up within an hour, the bot tells you to wait.
+3. **A new `gn` or `slept` replaces an unfinished `gn`.** The old one is marked incomplete and left out of stats and the CSV.
+4. **A rating on its own goes to your latest `gn` or `gm`.**
+5. **Sleeps can't overlap or last more than 24 hours.** The bot refuses and says why.
 
-1. Bot prompts you to complete the previous session
-2. Your next `gn` is secretly recorded as pending
-3. After 1 hour, the old session auto-skips and pending becomes active
-4. You can retroactively complete with `gm (9am)` anytime
+### Time zones
 
-### Weekly Summaries
-Every Monday, SleepBot automatically posts:
-- Total sessions and days logged
-- Average sleep per day (combining naps)
-- Longest and shortest single sessions
-- Average energy ratings
-- Mentions all contributors
+Everyone starts on Pacific time. `!tz` changes your default for new entries. A zone on a message (`gn ET`) applies to that sleep only, including its `gm`.
 
-## 🗄️ Data Model
+You can use PT, MT, CT, ET, AKT, HT, UTC, or a full name like `Europe/London`. PST and PDT both mean Pacific time, and daylight saving is handled for you.
 
-### Core Tables
+### Naps
 
-**Sessions** – One row per sleep session
-- Sleep duration, timestamps, ratings, notes, status
+Naps add to that day's total sleep. They don't count as the longest or shortest sleep, and the bot doesn't ask for ratings.
 
-**Checkins** – Audit trail of all commands
-- User, timestamp, command type, raw content
+## The CSV
 
-**Pending GN** – Queue for forgotten check-ins
-- Tracks `gn` commands waiting for session completion
+One row per completed sleep or nap, oldest first. Empty cells mean no data.
 
-**Undo State** – Stack-based undo system
-- Full state snapshots for reset recovery
+| Column | Meaning |
+|---|---|
+| `sleep_id` | Unique number for the row |
+| `user_id`, `username` | Who. Group by `user_id`, since usernames can change |
+| `type` | `sleep` or `nap` |
+| `wake_date`, `wake_weekday` | The local day you woke up. Group by this for daily totals |
+| `bed_time_local`, `bed_timezone` | Clock time where you were, and the zone |
+| `wake_time_local`, `wake_timezone` | Same for waking up. Differs from the bed zone if you travelled |
+| `bed_time_utc`, `wake_time_utc` | The exact moments, for comparing people across zones |
+| `duration_minutes` | Real time asleep, correct across zones and daylight saving |
+| `bed_hour_from_midnight` | Local bedtime as a number from -12 to 12: 11 PM is `-1`, 1:30 AM is `1.5`. Safe to average |
+| `wake_hour` | Local wake time as a number: 7:30 AM is `7.5` |
+| `evening_energy`, `morning_energy` | Ratings from 1 to 10 |
+| `evening_note`, `morning_note` | Notes from `gn` and `gm` |
+| `bed_time_was_typed`, `wake_time_was_typed` | `true` if entered from memory, `false` if it was the moment of the message |
 
-**Weekly Summary State** – Prevents duplicate summaries
-- Tracks last summary date
+```python
+import pandas as pd
+df = pd.read_csv("sleep.csv", dtype={"user_id": str}, parse_dates=["wake_date", "bed_time_local", "wake_time_local"])
+df[df.type == "sleep"].groupby("username")[["duration_minutes", "bed_hour_from_midnight"]].mean()
+```
 
-## 🏗️ Architecture
+## Weekly summary
 
-The codebase is organized into focused modules:
+Posted on Mondays (Pacific time) for the previous Monday to Sunday: each person's average sleep per logged day, the longest and shortest sleep, and average energy.
+
+## Admin
+
+The user in `ADMIN_USER_ID` can act for someone else by adding a mention (`gn @user 11pm`, `!reset last @user`) or the `user` option on slash commands. `!reset all` wipes everyone's logged sleep.
+
+## Setup
+
+Needs Node.js 20 or newer.
+
+```bash
+npm install
+npm test
+npm start
+```
+
+Copy `.env.example` to `.env` and fill it in:
+
+| Variable | |
+|---|---|
+| `DISCORD_TOKEN` | Bot token from the [developer portal](https://discord.com/developers/applications) |
+| `SLEEP_CHANNEL_ID` | The channel the bot listens in |
+| `DB_PATH` | Where to keep the SQLite file |
+| `ADMIN_USER_ID` | Your Discord user ID (optional) |
+| `GUILD_ID` | Your server ID, so slash commands update instantly (optional) |
+
+The bot needs the **Message Content** intent, the `bot` and `applications.commands` scopes, and permission to view the channel, send messages and read history.
+
+On Render, run it as a **Background Worker** with a **Persistent Disk**, and point `DB_PATH` at that disk. Otherwise the data is lost on every deploy.
+
+### Upgrading from the first version
+
+This version starts fresh in new tables. The old tables (`sessions`, `checkins` and others) stay in the database file, unused and unchanged. `DEFAULT_TZ` is no longer used.
+
+## Code
 
 ```
 src/
-├── index.js           # Main entry, Discord client, routing
-├── slash.js           # Slash command definitions & routing
-├── parse.js           # Natural language parsing & time handling
-├── db.js              # SQLite operations & schema management
-├── handlers/
-│   └── checkin.js     # Core GN/GM/rating logic
-├── commands/
-│   ├── export.js      # CSV export
-│   ├── reset.js       # Reset & undo state management
-│   ├── undo.js         # Undo operations
-│   └── summary.js     # Weekly summary calculations
-└── utils.js           # Shared utilities & prompts
+├── index.js     Startup, Discord connection, weekly timer
+├── text.js      Chat messages
+├── slash.js     Slash commands
+├── commands.js  Help, am/pm buttons, reset, undo, export, admin lookup
+├── parse.js     Reads a chat message
+├── checkin.js   The rules for gn, gm, slept, ratings and time zones
+├── time.js      Clock times and time zones
+├── db.js        SQLite storage and undo history
+├── export.js    The CSV
+└── summary.js   The weekly summary
 ```
-
-## 🌐 Hosting
-
-### Render (Recommended)
-1. Create a **Background Worker** service
-2. Attach a **Persistent Disk** for SQLite
-3. Set environment variables
-4. Deploy with `npm start`
-
-### Other Platforms
-Any Node.js host with:
-- Persistent file storage (for SQLite)
-- Long-running processes
-- Environment variable support
-
-## 🔒 Privacy & Security
-
-- **100% Local Storage** – All data in SQLite, never leaves your server
-- **No External Services** – Only communicates with Discord
-- **Environment Variables** – Secrets never in code
-- **CSV Exports** – Delivered via DM, handle as sensitive data
-
-## 🛠️ Tech Stack
-
-- **Node.js** – Runtime environment
-- **discord.js** – Discord API integration
-- **better-sqlite3** – Fast, synchronous SQLite driver
-- **luxon** – Timezone-aware date/time handling
-- **dotenv** – Environment configuration
-
-## 📝 License
-
-ISC
-
----
-
-**Built with ❤️ for better sleep tracking**

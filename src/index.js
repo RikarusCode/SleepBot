@@ -2,20 +2,15 @@
 require("dotenv").config();
 const { Client, GatewayIntentBits } = require("discord.js");
 const { initDb } = require("./db");
-const { parseMessage } = require("./parse");
-const { handleExport } = require("./commands/export");
-const { handleReset } = require("./commands/reset");
-const { handleUndo } = require("./commands/undo");
-const { generateWeeklySummary } = require("./commands/summary");
-const { handleRatingOnly, handleGN, handleGM, processPendingGNs } = require("./handlers/checkin");
-const { registerSlashCommands, handleSlashInteraction } = require("./slash");
-const { resolveTargetUser } = require("./utils");
+const { registerSlashCommands, handleInteraction } = require("./slash");
+const { handleMessage } = require("./text");
+const { buildWeeklySummary } = require("./summary");
+const { DEFAULT_ZONE } = require("./time");
 const { DateTime } = require("luxon");
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const SLEEP_CHANNEL_ID = process.env.SLEEP_CHANNEL_ID;
 const DB_PATH = process.env.DB_PATH || "./sleep.sqlite";
-const DEFAULT_TZ = process.env.DEFAULT_TZ || "America/Los_Angeles";
 const ADMIN_USER_ID = process.env.ADMIN_USER_ID || null;
 const GUILD_ID = process.env.GUILD_ID || null;
 
@@ -34,7 +29,6 @@ console.log("🔧 Environment check:");
 console.log(`  DISCORD_TOKEN: ${TOKEN ? "✅ Set" : "❌ Missing"}`);
 console.log(`  SLEEP_CHANNEL_ID: ${SLEEP_CHANNEL_ID ? "✅ Set" : "❌ Missing"}`);
 console.log(`  DB_PATH: ${DB_PATH}`);
-console.log(`  DEFAULT_TZ: ${DEFAULT_TZ}`);
 console.log(`  ADMIN_USER_ID: ${ADMIN_USER_ID || "Not set"}`);
 console.log(`  GUILD_ID: ${GUILD_ID || "Not set"}`);
 
@@ -55,6 +49,8 @@ try {
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+  // Notes are repeated back, so never let one ping @everyone or a role.
+  allowedMentions: { parse: ["users"], repliedUser: true },
 });
 
 // Add error handlers for better debugging
@@ -118,7 +114,6 @@ client.once("ready", async () => {
   console.log(`✅ Bot is ready! Logged in as ${client.user.tag}`);
   console.log(`📡 Bot ID: ${client.user.id}`);
   console.log(`👀 Watching channel: ${SLEEP_CHANNEL_ID}`);
-  console.log(`🌍 Timezone: ${DEFAULT_TZ}`);
   console.log(`💾 Database: ${DB_PATH}`);
   console.log(`🔗 Gateway: ${client.ws.gateway}`);
   console.log(`📊 Guilds: ${client.guilds.cache.size}`);
@@ -164,7 +159,7 @@ client.once("ready", async () => {
 
 async function checkAndSendWeeklySummary() {
   try {
-    const now = DateTime.now().setZone(DEFAULT_TZ);
+    const now = DateTime.now().setZone(DEFAULT_ZONE);
     const today = now.toFormat("yyyy-MM-dd");
     const dayOfWeek = now.weekday; // 1 = Monday, 7 = Sunday
 
@@ -172,7 +167,7 @@ async function checkAndSendWeeklySummary() {
     if (dayOfWeek !== 1) return;
 
     // Check if we already sent today
-    const lastSummaryDate = db.getLastSummaryDate();
+    const lastSummaryDate = db.getState("last_summary_date");
     if (lastSummaryDate === today) return;
 
     // Generate and send summary
@@ -182,87 +177,38 @@ async function checkAndSendWeeklySummary() {
       return;
     }
 
-    const summary = await generateWeeklySummary(db, DEFAULT_TZ);
+    const summary = buildWeeklySummary(db.completedSleeps(), now.toMillis(), DEFAULT_ZONE);
     await channel.send(summary);
 
     // Mark as sent
-    db.setLastSummaryDate(today);
+    db.setState("last_summary_date", today);
     console.log(`📊 Weekly summary sent for ${today}`);
   } catch (err) {
     console.error("Error sending weekly summary:", err);
   }
 }
 
-// Slash command handler
+const context = { db, client, adminUserId: ADMIN_USER_ID, channelId: SLEEP_CHANNEL_ID };
+
+// Slash commands, am/pm buttons and time zone suggestions
 client.on("interactionCreate", async (interaction) => {
-  await handleSlashInteraction(interaction, db, DEFAULT_TZ, ADMIN_USER_ID, SLEEP_CHANNEL_ID);
+  try {
+    await handleInteraction(interaction, context);
+  } catch (err) {
+    console.error("Error handling interaction:", err);
+    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+      await interaction.reply({ content: "Something went wrong handling that.", ephemeral: true }).catch(() => {});
+    }
+  }
 });
 
 client.on("messageCreate", async (message) => {
+  if (message.author.bot || message.channelId !== SLEEP_CHANNEL_ID) return;
   try {
-    if (message.author.bot) return;
-    if (message.channelId !== SLEEP_CHANNEL_ID) return;
-
-    // Process any pending GNs that are now 1+ hours old
-    processPendingGNs(db, DEFAULT_TZ);
-
-    const userId = message.author.id;
-    const username = message.author.username;
-    const raw = message.content;
-
-    // Export command
-    if (raw.trim() === "!export") {
-      await handleExport(message, db);
-      return;
-    }
-    
-    // Reset commands
-    if (raw.trim().startsWith("!reset")) {
-      await handleReset(message, raw, db, ADMIN_USER_ID, client);
-        return;
-      }
-
-    // Undo command
-    if (raw.trim() === "!undo") {
-      await handleUndo(message, db);
-      return;
-    }
-
-    // Parse and handle checkins
-    const parsed = parseMessage(raw);
-    if (parsed.kind === "UNKNOWN") return;
-
-    // Handle admin targeting (if userParam is specified)
-    let targetUserId = userId;
-    let targetUsername = username;
-    if (parsed.userParam) {
-      const targetUser = await resolveTargetUser(message, parsed.userParam, ADMIN_USER_ID, client);
-      if (targetUser) {
-        targetUserId = targetUser.id;
-        targetUsername = targetUser.username;
-        console.log(`[ADMIN] ${username} (${userId}) executing command for ${targetUsername} (${targetUserId})`);
-      } else {
-        await message.reply("❌ Could not resolve target user or you don't have admin permissions.");
-        return;
-      }
-    }
-
-    if (parsed.kind === "RATING_ONLY") {
-      await handleRatingOnly(message, parsed, targetUserId, targetUsername, raw, db);
-      return;
-    }
-
-    if (parsed.kind === "GN") {
-      await handleGN(message, parsed, targetUserId, targetUsername, raw, db, DEFAULT_TZ);
-      return;
-    }
-
-    if (parsed.kind === "GM") {
-      await handleGM(message, parsed, targetUserId, targetUsername, raw, db, DEFAULT_TZ);
-      return;
-    }
+    await handleMessage(message, context);
   } catch (err) {
-    console.error("Error:", err);
+    console.error("Error handling message:", err);
+    await message.reply("Something went wrong handling that.").catch(() => {});
   }
 });
 
@@ -302,7 +248,6 @@ process.on("SIGTERM", () => {
 // Start the bot
 console.log("🚀 Starting Discord bot...");
 console.log(`🔑 Token length: ${TOKEN ? TOKEN.length : 0} characters`);
-console.log(`🔑 Token starts with: ${TOKEN ? TOKEN.substring(0, 10) + '...' : 'N/A'}`);
 
 // Validate token format (basic check)
 if (!TOKEN.match(/^[A-Za-z0-9._-]+$/)) {

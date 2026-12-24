@@ -1,625 +1,170 @@
 // src/db.js
+// Storage. One row in `sleeps` is one sleep or nap, and is what the CSV shows.
+//
+// Every change goes through `change()`, which remembers what the row looked
+// like before and after. That is all "reset last" and "undo" need.
+//
+// Older versions of the bot used tables named `sessions`, `checkins`, etc.
+// They are not read, changed or deleted by this version.
 const Database = require("better-sqlite3");
+
+const COLUMNS = [
+  "id",
+  "user_id",
+  "type", // sleep | nap
+  "status", // open | complete | incomplete
+  "bed_ms",
+  "bed_zone",
+  "bed_zone_flagged", // 1 if the zone was given on the message itself
+  "bed_typed", // 1 if the time was typed in, 0 if it was the moment of the message
+  "wake_ms",
+  "wake_zone",
+  "wake_typed",
+  "evening_rating",
+  "morning_rating",
+  "evening_note",
+  "morning_note",
+];
 
 function initDb(dbPath) {
   const db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
 
   db.exec(`
-    CREATE TABLE IF NOT EXISTS checkins (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL,
-      username TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK(kind IN ('GN','GM','RATING')),
-      ts_utc TEXT NOT NULL,
-      raw_content TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_checkins_user_time
-      ON checkins(user_id, ts_utc);
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL,
-      username TEXT NOT NULL,
-      bed_ts_utc TEXT NOT NULL,
-      wake_ts_utc TEXT,
-      sleep_minutes INTEGER,
-      rating_1_10 INTEGER,
-      rating_status TEXT NOT NULL CHECK(rating_status IN ('MISSING','RECORDED','OMITTED')),
-      morning_energy_rating INTEGER,
-      status TEXT NOT NULL CHECK(status IN ('OPEN','CLOSED')),
-      note TEXT,
-      gm_note TEXT
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_sessions_user_status
-      ON sessions(user_id, status);
-
-    CREATE INDEX IF NOT EXISTS idx_sessions_user_time
-      ON sessions(user_id, bed_ts_utc);
-
-    -- Add note column if it doesn't exist (migration for existing databases)
-    -- SQLite doesn't support IF NOT EXISTS for ALTER TABLE, so we check first
-    -- Using a pragma to check if column exists
-  `);
-
-  // Migration: Add note column to sessions table if it doesn't exist
-  try {
-    const tableInfo = db.pragma(`table_info(sessions)`);
-    const hasNoteColumn = tableInfo.some(col => col.name === 'note');
-    if (!hasNoteColumn) {
-      db.exec(`ALTER TABLE sessions ADD COLUMN note TEXT`);
-    }
-  } catch (err) {
-    // Table might not exist yet, that's okay
-  }
-
-  // Migration: Add note column to pending_gn table if it doesn't exist
-  try {
-    const tableInfo = db.pragma(`table_info(pending_gn)`);
-    const hasNoteColumn = tableInfo.some(col => col.name === 'note');
-    if (!hasNoteColumn) {
-      db.exec(`ALTER TABLE pending_gn ADD COLUMN note TEXT`);
-    }
-  } catch (err) {
-    // Table might not exist yet, that's okay
-  }
-
-  // Migration: Create weekly_summary_state table if it doesn't exist
-  try {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS weekly_summary_state (
-        last_summary_date TEXT PRIMARY KEY
-      );
-    `);
-  } catch (err) {
-    // Ignore if already exists
-  }
-
-  // Migration: Add morning_energy_rating column to sessions table if it doesn't exist
-  try {
-    const tableInfo = db.pragma(`table_info(sessions)`);
-    const hasMorningRatingColumn = tableInfo.some(col => col.name === 'morning_energy_rating');
-    if (!hasMorningRatingColumn) {
-      db.exec(`ALTER TABLE sessions ADD COLUMN morning_energy_rating INTEGER`);
-    }
-  } catch (err) {
-    // Table might not exist yet, that's okay
-  }
-
-  // Migration: Add gm_note column to sessions table if it doesn't exist
-  try {
-    const tableInfo = db.pragma(`table_info(sessions)`);
-    const hasGmNoteColumn = tableInfo.some(col => col.name === 'gm_note');
-    if (!hasGmNoteColumn) {
-      db.exec(`ALTER TABLE sessions ADD COLUMN gm_note TEXT`);
-    }
-  } catch (err) {
-    // Table might not exist yet, that's okay
-  }
-
-  // Migration: Create undo_state table if it doesn't exist, or migrate old structure
-  try {
-    // Check if table exists and has old structure (user_id as primary key)
-    const tableInfo = db.pragma(`table_info(undo_state)`);
-    if (tableInfo.length === 0) {
-      // Table doesn't exist, create new structure
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS undo_state (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          user_id TEXT NOT NULL,
-          checkin_id INTEGER,
-          checkin_kind TEXT,
-          checkin_ts_utc TEXT,
-          checkin_raw_content TEXT,
-          checkin_username TEXT,
-          session_id INTEGER,
-          session_data TEXT,
-          undo_type TEXT,
-          created_at_utc TEXT DEFAULT (datetime('now')),
-          UNIQUE(user_id, checkin_id)
-        );
-      `);
-    } else {
-      // Table exists, check if it needs migration
-      const hasIdColumn = tableInfo.some(col => col.name === 'id');
-      if (!hasIdColumn) {
-        // Migrate from old structure to new
-        db.exec(`
-          CREATE TABLE IF NOT EXISTS undo_state_new (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            checkin_id INTEGER,
-            checkin_kind TEXT,
-            checkin_ts_utc TEXT,
-            checkin_raw_content TEXT,
-            checkin_username TEXT,
-            session_id INTEGER,
-            session_data TEXT,
-            undo_type TEXT,
-            created_at_utc TEXT DEFAULT (datetime('now')),
-            UNIQUE(user_id, checkin_id)
-          );
-        `);
-        db.exec(`INSERT INTO undo_state_new SELECT NULL, user_id, checkin_id, checkin_kind, checkin_ts_utc, checkin_raw_content, checkin_username, session_id, session_data, undo_type, datetime('now') FROM undo_state;`);
-        db.exec(`DROP TABLE undo_state;`);
-        db.exec(`ALTER TABLE undo_state_new RENAME TO undo_state;`);
-      }
-    }
-  } catch (err) {
-    // Ignore if already exists or migration fails
-    console.error("Error migrating undo_state table:", err);
-  }
-
-  db.exec(`
-    -- Guard table to prevent multiple !reset last from rolling back multiple points
-    -- NOTE: this now guards by checkin id (last action), not session id.
-    CREATE TABLE IF NOT EXISTS reset_state (
+    CREATE TABLE IF NOT EXISTS users (
       user_id TEXT PRIMARY KEY,
-      last_reset_checkin_id INTEGER
+      username TEXT NOT NULL,
+      zone TEXT
     );
 
-    -- Track pending GN checkins that were recorded but didn't create sessions
-    -- (when user says gn while another session is open)
-    CREATE TABLE IF NOT EXISTS pending_gn (
-      user_id TEXT NOT NULL,
-      checkin_id INTEGER NOT NULL,
-      bed_ts_utc TEXT NOT NULL,
-      raw_content TEXT NOT NULL,
-      created_at_utc TEXT NOT NULL,
-      note TEXT,
-      PRIMARY KEY (user_id, checkin_id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_pending_gn_time
-      ON pending_gn(created_at_utc);
-
-    -- Track when weekly summaries were last sent (to avoid duplicates)
-    CREATE TABLE IF NOT EXISTS weekly_summary_state (
-      last_summary_date TEXT PRIMARY KEY
-    );
-
-    -- Store undo data for reset operations (stack-based, multiple per user)
-    CREATE TABLE IF NOT EXISTS undo_state (
+    CREATE TABLE IF NOT EXISTS sleeps (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id TEXT NOT NULL,
-      checkin_id INTEGER,
-      checkin_kind TEXT,
-      checkin_ts_utc TEXT,
-      checkin_raw_content TEXT,
-      checkin_username TEXT,
-      session_id INTEGER,
-      session_data TEXT,
-      undo_type TEXT,
-      created_at_utc TEXT DEFAULT (datetime('now')),
-      UNIQUE(user_id, checkin_id)
+      type TEXT NOT NULL CHECK(type IN ('sleep','nap')),
+      status TEXT NOT NULL CHECK(status IN ('open','complete','incomplete')),
+      bed_ms INTEGER NOT NULL,
+      bed_zone TEXT NOT NULL,
+      bed_zone_flagged INTEGER NOT NULL DEFAULT 0,
+      bed_typed INTEGER NOT NULL DEFAULT 0,
+      wake_ms INTEGER,
+      wake_zone TEXT,
+      wake_typed INTEGER,
+      evening_rating INTEGER CHECK(evening_rating BETWEEN 1 AND 10),
+      morning_rating INTEGER CHECK(morning_rating BETWEEN 1 AND 10),
+      evening_note TEXT,
+      morning_note TEXT,
+      CHECK(status <> 'complete' OR (wake_ms > bed_ms AND wake_zone IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sleeps_user ON sleeps(user_id, status);
+
+    CREATE TABLE IF NOT EXISTS changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      rows_json TEXT NOT NULL,
+      reverted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_changes_user ON changes(user_id, reverted);
+
+    CREATE TABLE IF NOT EXISTS bot_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
     );
   `);
 
-  // ---------------- Core statements ----------------
+  const q = {
+    seeUser: db.prepare(`
+      INSERT INTO users (user_id, username) VALUES (?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET username = excluded.username`),
+    getUser: db.prepare(`SELECT * FROM users WHERE user_id = ?`),
+    setZone: db.prepare(`UPDATE users SET zone = ? WHERE user_id = ?`),
+    getSleep: db.prepare(`SELECT * FROM sleeps WHERE id = ?`),
+    putSleep: db.prepare(`
+      INSERT OR REPLACE INTO sleeps (${COLUMNS.join(", ")})
+      VALUES (${COLUMNS.map(() => "?").join(", ")})`),
+    deleteSleep: db.prepare(`DELETE FROM sleeps WHERE id = ?`),
+    openSleep: db.prepare(`SELECT * FROM sleeps WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`),
+    latestSleep: db.prepare(`SELECT * FROM sleeps WHERE user_id = ? AND status <> 'incomplete' ORDER BY id DESC LIMIT 1`),
+    overlap: db.prepare(`
+      SELECT * FROM sleeps
+      WHERE user_id = ? AND status = 'complete' AND wake_ms > ? AND bed_ms < ?
+      ORDER BY wake_ms DESC LIMIT 1`),
+    completed: db.prepare(`
+      SELECT s.*, u.username FROM sleeps s JOIN users u ON u.user_id = s.user_id
+      WHERE s.status = 'complete' ORDER BY s.bed_ms, s.id`),
+    countIncomplete: db.prepare(`SELECT COUNT(*) AS n FROM sleeps WHERE status = 'incomplete'`),
+    addChange: db.prepare(`INSERT INTO changes (user_id, label, rows_json) VALUES (?, ?, ?)`),
+    dropReverted: db.prepare(`DELETE FROM changes WHERE user_id = ? AND reverted = 1`),
+    lastChange: db.prepare(`SELECT * FROM changes WHERE user_id = ? AND reverted = 0 ORDER BY id DESC LIMIT 1`),
+    lastReverted: db.prepare(`SELECT * FROM changes WHERE user_id = ? AND reverted = 1 ORDER BY id ASC LIMIT 1`),
+    setReverted: db.prepare(`UPDATE changes SET reverted = ? WHERE id = ?`),
+    getState: db.prepare(`SELECT value FROM bot_state WHERE key = ?`),
+    setState: db.prepare(`
+      INSERT INTO bot_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`),
+  };
 
-  const insertCheckin = db.prepare(`
-    INSERT INTO checkins (user_id, username, kind, ts_utc, raw_content)
-    VALUES (?, ?, ?, ?, ?)
-  `);
+  const newId = db.prepare(`
+    INSERT INTO sleeps (user_id, type, status, bed_ms, bed_zone) VALUES (?, 'sleep', 'open', 0, 'UTC')`);
 
-  const getOpenSession = db.prepare(`
-    SELECT * FROM sessions
-    WHERE user_id = ? AND status = 'OPEN'
-    ORDER BY id DESC
-    LIMIT 1
-  `);
-
-  const getAllOpenSessions = db.prepare(`
-    SELECT * FROM sessions
-    WHERE user_id = ? AND status = 'OPEN'
-    ORDER BY id DESC
-  `);
-
-  const lastSession = db.prepare(`
-    SELECT * FROM sessions
-    WHERE user_id = ?
-    ORDER BY id DESC
-    LIMIT 1
-  `);
-
-  const lastSessionNeedingRating = db.prepare(`
-    SELECT * FROM sessions
-    WHERE user_id = ? AND rating_status = 'MISSING'
-    ORDER BY id DESC
-    LIMIT 1
-  `);
-
-  const lastSessionNeedingMorningRating = db.prepare(`
-    SELECT * FROM sessions
-    WHERE user_id = ? AND status = 'CLOSED' AND morning_energy_rating IS NULL
-    ORDER BY id DESC
-    LIMIT 1
-  `);
-
-  const setMorningRating = db.prepare(`
-    UPDATE sessions
-    SET morning_energy_rating = ?
-    WHERE id = ?
-  `);
-
-  const createSession = db.prepare(`
-    INSERT INTO sessions (user_id, username, bed_ts_utc, rating_status, status, note)
-    VALUES (?, ?, ?, 'MISSING', 'OPEN', ?)
-  `);
-
-  const closeSession = db.prepare(`
-    UPDATE sessions
-    SET wake_ts_utc = ?, sleep_minutes = ?, status = 'CLOSED', morning_energy_rating = ?, gm_note = ?
-    WHERE id = ?
-  `);
-
-  const reopenSession = db.prepare(`
-    UPDATE sessions
-    SET wake_ts_utc = NULL,
-        sleep_minutes = NULL,
-        status = 'OPEN'
-    WHERE id = ?
-  `);
-
-  const setRating = db.prepare(`
-    UPDATE sessions
-    SET rating_1_10 = ?, rating_status = 'RECORDED'
-    WHERE id = ?
-  `);
-
-  const clearRating = db.prepare(`
-    UPDATE sessions
-    SET rating_1_10 = NULL,
-        rating_status = 'MISSING'
-    WHERE id = ?
-  `);
-
-  const omitRating = db.prepare(`
-    UPDATE sessions
-    SET rating_status = 'OMITTED'
-    WHERE id = ?
-  `);
-
-  const deleteSessionById = db.prepare(`
-    DELETE FROM sessions WHERE id = ?
-  `);
-
-  const updateSessionBedtime = db.prepare(`
-    UPDATE sessions SET bed_ts_utc = ? WHERE id = ?
-  `);
-
-  const getCheckinsForSession = db.prepare(`
-    SELECT c.* FROM checkins c
-    INNER JOIN sessions s ON c.user_id = s.user_id
-    WHERE s.id = ?
-    AND c.kind = 'GN'
-    AND c.ts_utc <= COALESCE(s.wake_ts_utc, s.bed_ts_utc)
-    ORDER BY c.ts_utc DESC
-    LIMIT 1
-  `);
-
-  const sessionsForExport = db.prepare(`
-    SELECT
-      user_id,
-      username,
-      bed_ts_utc,
-      wake_ts_utc,
-      sleep_minutes,
-      rating_1_10,
-      rating_status,
-      morning_energy_rating,
-      note,
-      gm_note
-    FROM sessions
-    WHERE status = 'CLOSED'
-    ORDER BY bed_ts_utc ASC
-  `);
-
-  const sessionsForWeeklySummary = db.prepare(`
-    SELECT
-      user_id,
-      username,
-      bed_ts_utc,
-      wake_ts_utc,
-      sleep_minutes,
-      rating_1_10,
-      note
-    FROM sessions
-    WHERE status = 'CLOSED'
-      AND bed_ts_utc >= ?
-      AND bed_ts_utc < ?
-    ORDER BY sleep_minutes ASC
-  `);
-
-  // ---------------- Reset helpers (checkin-level) ----------------
-
-  const lastCheckin = db.prepare(`
-    SELECT * FROM checkins
-    WHERE user_id = ?
-    ORDER BY id DESC
-    LIMIT 1
-  `);
-
-  const deleteCheckinById = db.prepare(`
-    DELETE FROM checkins WHERE id = ?
-  `);
-
-  const getCheckinById = db.prepare(`
-    SELECT * FROM checkins WHERE id = ?
-  `);
-
-  const getResetState = db.prepare(`
-    SELECT last_reset_checkin_id FROM reset_state WHERE user_id = ?
-  `);
-
-  const setResetState = db.prepare(`
-    INSERT INTO reset_state (user_id, last_reset_checkin_id)
-    VALUES (?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET last_reset_checkin_id = excluded.last_reset_checkin_id
-  `);
-
-  // ---------------- Pending GN helpers ----------------
-
-  const insertPendingGN = db.prepare(`
-    INSERT INTO pending_gn (user_id, checkin_id, bed_ts_utc, raw_content, created_at_utc, note)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-
-  const getPendingGN = db.prepare(`
-    SELECT * FROM pending_gn
-    WHERE user_id = ?
-    ORDER BY created_at_utc DESC
-    LIMIT 1
-  `);
-
-  const deletePendingGN = db.prepare(`
-    DELETE FROM pending_gn WHERE user_id = ? AND checkin_id = ?
-  `);
-
-  const getPendingGNsOlderThan = db.prepare(`
-    SELECT * FROM pending_gn
-    WHERE created_at_utc < ?
-  `);
-
-  // ---------------- Wipe all ----------------
-
-  // Track the most recent weekly summary date (MAX over history to avoid duplicates)
-  const getLastSummaryDate = db.prepare(`
-    SELECT MAX(last_summary_date) AS last_summary_date FROM weekly_summary_state
-  `);
-
-  const setLastSummaryDate = db.prepare(`
-    INSERT INTO weekly_summary_state (last_summary_date)
-    VALUES (?)
-    ON CONFLICT(last_summary_date) DO UPDATE SET last_summary_date = excluded.last_summary_date
-  `);
-
-  const saveUndoState = db.prepare(`
-    INSERT INTO undo_state (user_id, checkin_id, checkin_kind, checkin_ts_utc, checkin_raw_content, checkin_username, session_id, session_data, undo_type, created_at_utc)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-    ON CONFLICT(user_id, checkin_id) DO UPDATE SET
-      checkin_kind = excluded.checkin_kind,
-      checkin_ts_utc = excluded.checkin_ts_utc,
-      checkin_raw_content = excluded.checkin_raw_content,
-      checkin_username = excluded.checkin_username,
-      session_id = excluded.session_id,
-      session_data = excluded.session_data,
-      undo_type = excluded.undo_type,
-      created_at_utc = datetime('now')
-  `);
-
-  const getLatestUndoState = db.prepare(`
-    SELECT * FROM undo_state 
-    WHERE user_id = ?
-    ORDER BY created_at_utc DESC, id DESC
-    LIMIT 1
-  `);
-
-  const getAllUndoStates = db.prepare(`
-    SELECT * FROM undo_state 
-    WHERE user_id = ?
-    ORDER BY created_at_utc DESC, id DESC
-  `);
-
-  const deleteUndoState = db.prepare(`
-    DELETE FROM undo_state WHERE id = ?
-  `);
-
-  const deleteAllUndoStates = db.prepare(`
-    DELETE FROM undo_state WHERE user_id = ?
-  `);
-
-  const restoreCheckin = db.prepare(`
-    INSERT INTO checkins (id, user_id, username, kind, ts_utc, raw_content)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-
-  const wipeAllSessions = db.prepare(`DELETE FROM sessions`);
-  const wipeAllCheckins = db.prepare(`DELETE FROM checkins`);
-  const wipeResetState = db.prepare(`DELETE FROM reset_state`);
-  const wipePendingGN = db.prepare(`DELETE FROM pending_gn`);
-  const wipeWeeklySummaryState = db.prepare(`DELETE FROM weekly_summary_state`);
-  const wipeUndoState = db.prepare(`DELETE FROM undo_state`);
+  const put = (row) => q.putSleep.run(...COLUMNS.map((c) => row[c] ?? null));
 
   return {
-    // ----- existing API -----
-    recordCheckin(userId, username, kind, isoUtc, raw) {
-      const info = insertCheckin.run(userId, username, kind, isoUtc, raw);
-      return Number(info.lastInsertRowid);
-    },
+    seeUser: (userId, username) => q.seeUser.run(userId, username),
+    getZone: (userId) => q.getUser.get(userId)?.zone || null,
+    setZone: (userId, zone) => q.setZone.run(zone, userId),
 
-    getOpenSession(userId) {
-      return getOpenSession.get(userId) || null;
-    },
+    openSleep: (userId) => q.openSleep.get(userId) || null,
+    latestSleep: (userId) => q.latestSleep.get(userId) || null,
+    // A completed sleep that shares any time with fromMs..toMs.
+    findOverlap: (userId, fromMs, toMs) => q.overlap.get(userId, fromMs, toMs) || null,
+    completedSleeps: () => q.completed.all(),
+    countIncomplete: () => Number(q.countIncomplete.get().n),
 
-    getAllOpenSessions(userId) {
-      return getAllOpenSessions.all(userId) || [];
-    },
+    // Save one user action. Each item is a full row to add (no id) or the
+    // changed fields of an existing row (with id). All of it saves, or none.
+    change: db.transaction((userId, label, items) => {
+      const rows = items.map((item) => {
+        const before = item.id == null ? null : { ...q.getSleep.get(item.id) };
+        const id = item.id ?? Number(newId.run(userId).lastInsertRowid);
+        const after = { bed_zone_flagged: 0, bed_typed: 0, ...before, ...item, id, user_id: userId };
+        put(after);
+        return { id, before, after };
+      });
+      q.dropReverted.run(userId);
+      q.addChange.run(userId, label, JSON.stringify(rows));
+    }),
 
-    lastSession(userId) {
-      return lastSession.get(userId) || null;
-    },
-
-    lastSessionNeedingRating(userId) {
-      return lastSessionNeedingRating.get(userId) || null;
-    },
-
-    lastSessionNeedingMorningRating(userId) {
-      return lastSessionNeedingMorningRating.get(userId) || null;
-    },
-
-    setMorningRating(sessionId, rating) {
-      setMorningRating.run(rating, sessionId);
-    },
-
-    createSession(userId, username, bedIsoUtc, note) {
-      const info = createSession.run(userId, username, bedIsoUtc, note || null);
-      return Number(info.lastInsertRowid);
-    },
-
-    closeSession(sessionId, wakeIsoUtc, sleepMinutes, morningRating, gmNote) {
-      closeSession.run(wakeIsoUtc, sleepMinutes, morningRating || null, gmNote || null, sessionId);
-    },
-
-    setRating(sessionId, rating) {
-      setRating.run(rating, sessionId);
-    },
-
-    omitRating(sessionId) {
-      omitRating.run(sessionId);
-    },
-
-    sessionsForExport() {
-      return sessionsForExport.all();
-    },
-
-    sessionsForWeeklySummary(startDateIso, endDateIso) {
-      return sessionsForWeeklySummary.all(startDateIso, endDateIso);
-    },
-
-    // ----- NEW API for “reset last entry” semantics -----
-
-    lastCheckin(userId) {
-      return lastCheckin.get(userId) || null;
-    },
-
-    getLastResetCheckinId(userId) {
-      const row = getResetState.get(userId);
-      return row ? row.last_reset_checkin_id : null;
-    },
-
-    setLastResetCheckinId(userId, checkinId) {
-      setResetState.run(userId, checkinId);
-    },
-
-    deleteCheckin(checkinId) {
-      deleteCheckinById.run(checkinId);
-    },
-
-    getCheckinById(checkinId) {
-      return getCheckinById.get(checkinId) || null;
-    },
-
-    // Undo helpers used by index.js
-    reopenSession(sessionId) {
-      reopenSession.run(sessionId);
-    },
-
-    deleteSession(sessionId) {
-      deleteSessionById.run(sessionId);
-    },
-
-    updateSessionBedtime(sessionId, bedIsoUtc) {
-      updateSessionBedtime.run(bedIsoUtc, sessionId);
-    },
-
-    getCheckinsForSession(sessionId) {
-      return getCheckinsForSession.all(sessionId) || [];
-    },
-
-    clearRating(sessionId) {
-      clearRating.run(sessionId);
-    },
-
-    // ----- Pending GN API -----
-
-    addPendingGN(userId, checkinId, bedIsoUtc, rawContent, createdAtUtc, note) {
-      insertPendingGN.run(userId, checkinId, bedIsoUtc, rawContent, createdAtUtc, note || null);
-    },
-
-    getPendingGN(userId) {
-      return getPendingGN.get(userId) || null;
-    },
-
-    deletePendingGN(userId, checkinId) {
-      deletePendingGN.run(userId, checkinId);
-    },
-
-    getPendingGNsOlderThan(isoUtc) {
-      return getPendingGNsOlderThan.all(isoUtc) || [];
-    },
-
-    // ----- Weekly Summary API -----
-
-    getLastSummaryDate() {
-      const row = getLastSummaryDate.get();
-      return row ? row.last_summary_date : null;
-    },
-
-    setLastSummaryDate(dateIso) {
-      setLastSummaryDate.run(dateIso);
-    },
-
-    // ----- Undo API -----
-
-    saveUndoState(userId, checkinId, checkinKind, checkinTsUtc, checkinRawContent, checkinUsername, sessionId, sessionData, undoType) {
-      saveUndoState.run(userId, checkinId, checkinKind, checkinTsUtc, checkinRawContent, checkinUsername, sessionId || null, sessionData || null, undoType);
-    },
-
-    getUndoState(userId) {
-      return getLatestUndoState.get(userId) || null;
-    },
-
-    getAllUndoStates(userId) {
-      return getAllUndoStates.all(userId) || [];
-    },
-
-    deleteUndoState(undoStateId) {
-      deleteUndoState.run(undoStateId);
-    },
-
-    deleteAllUndoStates(userId) {
-      deleteAllUndoStates.run(userId);
-    },
-
-    restoreCheckin(checkinId, userId, username, kind, tsUtc, rawContent) {
-      try {
-        restoreCheckin.run(checkinId, userId, username, kind, tsUtc, rawContent);
-        return true;
-      } catch (err) {
-        // Checkin might already exist, try without ID
-        insertCheckin.run(userId, username, kind, tsUtc, rawContent);
-        return false;
+    // Take back the user's latest action. Returns its label, or null.
+    resetLast: db.transaction((userId) => {
+      const change = q.lastChange.get(userId);
+      if (!change) return null;
+      for (const { id, before } of JSON.parse(change.rows_json).reverse()) {
+        if (before) put(before);
+        else q.deleteSleep.run(id);
       }
-    },
+      q.setReverted.run(1, change.id);
+      return change.label;
+    }),
 
-    // Keep your old "reset all" for admin
-    wipeAll() {
-      db.transaction(() => {
-        wipeAllSessions.run();
-        wipeAllCheckins.run();
-        wipeResetState.run();
-        wipePendingGN.run();
-        wipeWeeklySummaryState.run();
-        wipeUndoState.run();
-      })();
-    },
+    // Put back the most recently reset action. Returns its label, or null.
+    undoReset: db.transaction((userId) => {
+      const change = q.lastReverted.get(userId);
+      if (!change) return null;
+      for (const { after } of JSON.parse(change.rows_json)) put(after);
+      q.setReverted.run(0, change.id);
+      return change.label;
+    }),
 
-    close() {
-      db.close();
-    },
+    // Clears logged sleep for everyone. Time zone settings are kept.
+    wipeAll: db.transaction(() => {
+      db.exec(`DELETE FROM sleeps; DELETE FROM changes;`);
+    }),
+
+    getState: (key) => q.getState.get(key)?.value ?? null,
+    setState: (key, value) => q.setState.run(key, value),
+
+    close: () => db.close(),
   };
 }
 
