@@ -16,12 +16,12 @@ const GUILD_ID = process.env.GUILD_ID || null;
 
 if (!TOKEN) {
   console.error("❌ CRITICAL: DISCORD_TOKEN missing from environment variables");
-  console.error("Please set DISCORD_TOKEN in Render dashboard Environment tab");
+  console.error("Please set DISCORD_TOKEN in your host's environment variables");
   process.exit(1);
 }
 if (!SLEEP_CHANNEL_ID) {
   console.error("❌ CRITICAL: SLEEP_CHANNEL_ID missing from environment variables");
-  console.error("Please set SLEEP_CHANNEL_ID in Render dashboard Environment tab");
+  console.error("Please set SLEEP_CHANNEL_ID in your host's environment variables");
   process.exit(1);
 }
 
@@ -284,10 +284,10 @@ client.login(TOKEN)
       stack: error.stack?.split('\n').slice(0, 10).join('\n')
     });
     console.error("\nTroubleshooting:");
-    console.error("  1. Verify DISCORD_TOKEN in Render dashboard matches your bot token");
+    console.error("  1. Verify DISCORD_TOKEN matches your bot token");
     console.error("  2. Check Discord Developer Portal: https://discord.com/developers/applications");
     console.error("  3. Ensure bot is not disabled or banned");
     console.error("  4. Try regenerating the token");
-    console.error("  5. Check Render network/firewall settings");
+    console.error("  5. Check your host's network settings");
     process.exit(1);
   });

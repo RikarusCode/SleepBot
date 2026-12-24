@@ -85,7 +85,7 @@ The user in `ADMIN_USER_ID` can act for someone else by adding a mention (`gn @u
 
 ## Setup
 
-Needs Node.js 20 or newer.
+Needs Node.js 22.
 
 ```bash
 npm install
@@ -105,7 +105,16 @@ Copy `.env.example` to `.env` and fill it in:
 
 The bot needs the **Message Content** intent, the `bot` and `applications.commands` scopes, and permission to view the channel, send messages and read history.
 
-On Render, run it as a **Background Worker** with a **Persistent Disk**, and point `DB_PATH` at that disk. Otherwise the data is lost on every deploy.
+### Hosting on Railway
+
+1. Create a project from this GitHub repo.
+2. Attach a **volume** to the service, mounted at `/data`. Without it, the data is lost on every deploy.
+3. Add the variables above, with `DB_PATH=/data/sleep.sqlite`.
+4. Deploy. The logs should say `Bot is ready!`.
+
+New Railway accounts start on a 30-day trial. Switch to the Free plan on the Plans page before it ends, then redeploy, or the bot stops and trial volumes can be deleted.
+
+It needs no public domain or port. Only run one copy of the bot at a time, or every message gets two replies.
 
 ### Upgrading from the first version
 
