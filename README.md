@@ -142,15 +142,22 @@ This version starts fresh in new tables. The old tables (`sessions`, `checkins` 
 
 ```
 src/
-├── index.js     Startup, Discord connection, weekly timer
-├── text.js      Chat messages
-├── slash.js     Slash commands
-├── commands.js  Help, buttons, reset, undo, export, admin lookup
-├── parse.js     Reads a chat message
-├── dates.js     Reads dates
-├── checkin.js   The rules for gn, gm, ratings, history and time zones
-├── time.js      Clock times and time zones
-├── db.js        SQLite storage and undo history
-├── export.js    The CSV
-└── summary.js   The weekly summary
+├── index.js     Startup and shutdown
+├── config.js    Environment variables
+├── core/        The rules. Knows nothing about Discord
+│   ├── requests.js   Entry point: a request goes in, a reply comes out
+│   ├── checkin.js    gn and gm
+│   ├── ratings.js    Energy ratings and when to ask for them
+│   ├── entries.js    History, delete, reset, undo, time zone setting
+│   ├── moments.js    Turns a time and date into an exact moment, or a question
+│   ├── parse.js      Reads a chat message
+│   ├── dates.js, time.js, zones.js    Reads dates, clock times and time zones
+│   └── format.js     Wording for times and entries
+├── storage/     SQLite tables, queries, and undo history
+├── discord/     Messages, slash commands, buttons, and the Monday post
+└── reports/     The CSV and the weekly summary
 ```
+
+A chat message goes `discord/messages.js` → `core/parse.js` → `core/requests.js` → `storage/database.js`, and the reply comes back the same way. Slash commands and buttons join at `core/requests.js`, so every route follows the same rules.
+
+`npm test` runs whole conversations against an in-memory database. GitHub runs it on every push.

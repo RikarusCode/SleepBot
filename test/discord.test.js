@@ -1,0 +1,150 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { DateTime } = require("luxon");
+const { HELP } = require("../src/discord/commands");
+const { handleInteraction } = require("../src/discord/interactions");
+const { handleMessage } = require("../src/discord/messages");
+const { defineSlashCommands } = require("../src/discord/slash-commands");
+const { postIfDue } = require("../src/discord/weekly-post");
+const { PT, at, setup } = require("./helpers");
+
+// Stand-ins for Discord's objects.
+const context = (db) => ({
+  db,
+  adminUserId: "99",
+  channelId: "c",
+  client: { users: { fetch: async (id) => ({ id, username: `user${id}` }) } },
+});
+
+// Sends a chat message and returns everything the bot sent back.
+async function chat(db, userId, content, nowMs = Date.now(), overrides = {}) {
+  const out = [];
+  const message = {
+    content,
+    channelId: "c",
+    createdTimestamp: nowMs,
+    guild: null,
+    author: { id: userId, username: `user${userId}`, send: async (m) => out.push(m) },
+    reply: async (m) => out.push(m),
+    ...overrides,
+  };
+  await handleMessage(message, context(db));
+  return out;
+}
+
+// Presses a button and returns what the bot did with it.
+async function press(db, userId, customId) {
+  const out = {};
+  const interaction = {
+    customId,
+    user: { id: userId },
+    isAutocomplete: () => false,
+    isButton: () => true,
+    reply: async (m) => { out.reply = m; },
+    update: async (m) => { out.update = m; },
+  };
+  await handleInteraction(interaction, context(db));
+  return out;
+}
+
+test("text commands and admin targeting", async () => {
+  const { db } = setup();
+  await chat(db, "99", "gn <@7> !7");
+  assert.equal(db.getOpenSleep("7").evening_rating, 7);
+  assert.match((await chat(db, "1", "gn <@7>"))[0].content, /not the admin/);
+  assert.match((await chat(db, "99", "!reset last <@7>"))[0].content, /Took back/);
+  assert.equal(db.getOpenSleep("7"), null);
+  assert.match((await chat(db, "99", "!undo <@7>"))[0].content, /Reversed/);
+  await chat(db, "1", "!tz CT");
+  assert.equal(db.getZone("1"), "America/Chicago");
+  assert.match((await chat(db, "1", "!reset all"))[0].content, /Only the admin/);
+  await chat(db, "1", "gn 1am 3 days ago !5");
+  await chat(db, "1", "gm 2am 3 days ago !5");
+  assert.match((await chat(db, "1", "!history"))[0].content, /1h/);
+  assert.match((await chat(db, "1", "!delete 999"))[0].content, /no entry/);
+  await chat(db, "5", "gn !5");
+  await chat(db, "5", `gm ${DateTime.now().setZone(PT).plus({ hours: 3 }).toFormat("h:mma yyyy-MM-dd")}`);
+  const [dm, note] = await chat(db, "1", "!export");
+  assert.match(dm.content, /^1 completed.*1 still in the future/);
+  assert.equal(dm.files[0].name, "sleep.csv");
+  assert.match(note.content, /DM/);
+  await chat(db, "99", "!reset all");
+  assert.equal(db.getOpenSleep("7"), null);
+  assert.equal(db.getZone("1"), "America/Chicago");
+  assert.ok(HELP.length < 2000);
+});
+
+test("am/pm buttons only work once, for the person asked", async () => {
+  const { db } = setup();
+  const [{ components }] = await chat(db, "1", "gn 8:54 !5", at("2026-01-10T12:00"));
+  const customId = components[0].toJSON().components[1].custom_id;
+  assert.match((await press(db, "2", customId)).reply.content, /Only the person/);
+  assert.match((await press(db, "1", customId)).update.content, /Fri Jan 9, 8:54 PM PT/);
+  assert.match((await press(db, "1", customId)).update.content, /no longer work/);
+});
+
+test("rating buttons are laid out in rows Discord accepts", async () => {
+  const { db } = setup();
+  const [{ components }] = await chat(db, "1", "gn");
+  assert.deepEqual(components.map((r) => r.toJSON().components.length), [5, 5]);
+});
+
+test("slash commands are valid and follow the same rules", async () => {
+  const { db } = setup();
+  assert.equal(defineSlashCommands().map((c) => c.toJSON()).length, 10);
+  const run = async (commandName, opts, when, userId = "1") => {
+    let out;
+    const get = (k) => opts[k] ?? null;
+    await handleInteraction({
+      commandName, channelId: "c", user: { id: userId, username: `user${userId}` }, guild: null, createdTimestamp: at(when),
+      isAutocomplete: () => false, isButton: () => false, isChatInputCommand: () => true,
+      options: { getString: get, getInteger: get, getBoolean: get, getUser: get, data: Object.entries(opts).map(([name, value]) => ({ name, value })) },
+      reply: async (m) => { out = typeof m === "string" ? m : m.content; },
+    }, context(db));
+    return out;
+  };
+  assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /Nap started: \*\*Fri Jan 9, 11:00 PM ET\*\* · "hi"/);
+  assert.match(await run("gm", {}, "2026-01-10T12:00"), /ET, \*\*16h\*\*/);
+  assert.match(await run("gn", { time: "8:54" }, "2026-01-10T22:00"), /8:54 AM\*\* or/);
+  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026", rating: 5 }, "2026-01-11T09:00"), /Mon Jan 5, 11:00 PM PT/);
+  assert.match(await run("gm", { time: "7am", date: "the 6th", rating: 5 }, "2026-01-11T09:00"), /8h/);
+  assert.match(await run("gn", { date: "jan 5" }, "2026-01-11T09:00"), /Add the time/);
+  assert.match(await run("gn", { time: "11pm", date: "blah" }, "2026-01-11T09:00"), /as a date/);
+  assert.match(await run("history", {}, "2026-01-11T09:00"), /2 of 2/);
+  assert.match(await run("delete", { number: 2 }, "2026-01-11T09:00"), /Deleted `#2`/);
+  assert.match(await run("undo", {}, "2026-01-11T09:00"), /Reversed/);
+  assert.match(await run("gn", { user: { id: "7" } }, "2026-01-11T09:00"), /Only the admin/);
+  assert.match(await run("reset", {}, "2026-01-11T09:00"), /Took back: `\/gm time:7am/);
+});
+
+test("buttons saved before an update keep working", async () => {
+  const { db } = setup();
+  await chat(db, "1", "gn !5", at("2026-01-09T23:00"));
+  const base = { userId: "1", username: "user1", nowMs: at("2026-01-10T07:00") };
+  // Field names as they are stored in the live database.
+  const choices = [{ label: "8", request: { ...base, kind: "RATING", rating: 8, label: "!8", sleepId: 1, field: "evening_rating", older: false } }];
+  db.addButtons({ key: "k", askedBy: "1", choices, expiresMs: Date.now() + 1000 });
+  assert.match((await press(db, "1", "ask:k:0")).update.content, /8\/10/);
+  assert.equal(db.getSleep("1", 1).evening_rating, 8);
+});
+
+test("other channels and bots are ignored", async () => {
+  const { db } = setup();
+  await chat(db, "1", "gn", Date.now(), { channelId: "elsewhere" });
+  await chat(db, "1", "gn", Date.now(), { author: { id: "1", bot: true } });
+  assert.equal(db.getOpenSleep("1"), null);
+});
+
+test("the weekly summary is posted once, on Monday Pacific time", async () => {
+  const { db } = setup();
+  const posts = [];
+  const client = { channels: { fetch: async () => ({ send: async (text) => posts.push(text) }) } };
+  const check = (when) => postIfDue({ db, client, channelId: "c" }, DateTime.fromISO(when, { zone: PT }));
+  await check("2026-01-11T23:59");
+  assert.equal(posts.length, 0);
+  await check("2026-01-12T00:10");
+  await check("2026-01-12T01:10");
+  assert.equal(posts.length, 1);
+  await check("2026-01-19T00:10");
+  assert.equal(posts.length, 2);
+});
