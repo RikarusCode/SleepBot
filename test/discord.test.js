@@ -79,7 +79,8 @@ test("am/pm buttons only work once, for the person asked", async () => {
   const [{ components }] = await chat(db, "1", "gn 8:54 !5", at("2026-01-10T12:00"));
   const customId = components[0].toJSON().components[1].custom_id;
   assert.match((await press(db, "2", customId)).reply.content, /Only the person/);
-  assert.match((await press(db, "1", customId)).update.content, /Fri Jan 9, 8:54 PM PT/);
+  assert.match((await press(db, "1", customId)).update.content, /^🌙 8:54 PM$/);
+  assert.equal(db.getOpenSleep("1").bed_ms, at("2026-01-09T20:54"));
   assert.match((await press(db, "1", customId)).update.content, /no longer work/);
 });
 
@@ -103,10 +104,13 @@ test("slash commands are valid and follow the same rules", async () => {
     }, context(db));
     return out;
   };
-  assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /Nap started: \*\*Fri Jan 9, 11:00 PM ET\*\* · "hi"/);
-  assert.match(await run("gm", {}, "2026-01-10T12:00"), /ET, \*\*16h\*\*/);
+  assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /^😴 11:00 PM$/);
+  const nap = db.getOpenSleep("1");
+  assert.deepEqual([nap.bed_ms, nap.bed_zone, nap.evening_note], [at("2026-01-09T23:00", "America/New_York"), "America/New_York", "hi"]);
+  assert.match(await run("gm", {}, "2026-01-10T12:00"), /\*\*16h\*\*/);
   assert.match(await run("gn", { time: "8:54" }, "2026-01-10T22:00"), /8:54 AM\*\* or/);
-  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026", rating: 5 }, "2026-01-11T09:00"), /Mon Jan 5, 11:00 PM PT/);
+  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026", rating: 5 }, "2026-01-11T09:00"), /^🌙 11:00 PM/);
+  assert.equal(db.getLatestSleep("1").bed_ms, at("2026-01-05T23:00"));
   assert.match(await run("gm", { time: "7am", date: "the 6th", rating: 5 }, "2026-01-11T09:00"), /8h/);
   assert.match(await run("gn", { date: "jan 5" }, "2026-01-11T09:00"), /Add the time/);
   assert.match(await run("gn", { time: "11pm", date: "blah" }, "2026-01-11T09:00"), /as a date/);
@@ -124,7 +128,7 @@ test("buttons saved before an update keep working", async () => {
   // Field names as they are stored in the live database.
   const choices = [{ label: "8", request: { ...base, kind: "RATING", rating: 8, label: "!8", sleepId: 1, field: "evening_rating", older: false } }];
   db.addButtons({ key: "k", askedBy: "1", choices, expiresMs: Date.now() + 1000 });
-  assert.match((await press(db, "1", "ask:k:0")).update.content, /8\/10/);
+  assert.match((await press(db, "1", "ask:k:0")).update.content, /^🌙 11:00 PM$/);
   assert.equal(db.getSleep("1", 1).evening_rating, 8);
 });
 

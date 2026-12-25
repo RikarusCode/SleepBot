@@ -20,12 +20,12 @@ test("everything saves without a rating, then the bot asks", () => {
   assert.equal(db.getOpenSleep("1").bed_ms, at("2026-01-09T23:00"));
   assert.match(ask.text, /energetic were you today/);
   assert.equal(ask.choices.length, 10);
-  assert.equal(pick(ask, "4").text, '🌙 In bed: **Fri Jan 9, 11:00 PM PT** · 4/10 · "x"');
+  assert.equal(pick(ask, "4").text, "🌙 11:00 PM");
 
   const wake = send("2026-01-10T07:00", "gm");
   assert.equal(rows()[0].duration_minutes, "480");
   assert.match(wake.text, /do you feel now/); // last night was rated, so no reminder
-  assert.match(pick(wake, "8").text, /evening 4\/10 · morning 8\/10$/);
+  assert.match(pick(wake, "8").text, /^☀️ 11:00 PM → 7:00 AM, \*\*8h\*\*$/);
   assert.deepEqual([rows()[0].evening_energy, rows()[0].morning_energy], ["4", "8"]);
 });
 
@@ -34,7 +34,7 @@ test("an unrated night gets one reminder in the morning, then this morning's que
   const energy = (i) => [rows()[i].evening_energy, rows()[i].morning_energy];
   send("2026-01-09T23:00", "gn");
   const reminder = send("2026-01-10T07:00", "gm");
-  assert.match(reminder.text, /Slept.*didn't rate last night.*yesterday/s);
+  assert.match(reminder.text, /☀️.*didn't rate last night.*yesterday/s);
   const morning = pick(reminder, "3");
   assert.match(morning.text, /do you feel now/);
   assert.equal(pick(morning, "8").choices, undefined);
@@ -106,5 +106,5 @@ test("a rating button still works after its gm was taken back", () => {
   send("2026-01-09T23:00", "gn !5");
   const ask = send("2026-01-10T07:00", "gm");
   db.resetLast("1");
-  assert.match(pick(ask, "8").text, /In bed/);
+  assert.match(pick(ask, "8").text, /^🌙 11:00 PM$/);
 });

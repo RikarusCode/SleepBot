@@ -50,7 +50,7 @@ test("UTC offsets", () => {
   const { db, say, rows } = setup();
   db.saveUser("1", "user1");
   assert.match(timeZone(db, { user: { id: "1" }, arg: "+5:30" }).text, /UTC\+5:30.*daylight saving/s);
-  assert.match(say(at("2026-01-10T09:00", "UTC"), "gn 11pm").text, /Fri Jan 9, 11:00 PM UTC\+5:30/);
+  assert.match(say(at("2026-01-10T09:00", "UTC"), "gn 11pm").text, /^🌙 11:00 PM/);
   say(at("2026-01-10T09:01", "UTC"), "gm 7am");
   const [row] = rows();
   assert.deepEqual([row.bed_time_local, row.bed_time_utc, row.bed_timezone], ["2026-01-09 23:00:00", "2026-01-09T17:30:00Z", "UTC+5:30"]);

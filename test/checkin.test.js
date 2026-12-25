@@ -42,7 +42,7 @@ test("without a date, typed times mean the last time that happened", () => {
 test("a full night, and gm (11:30am) is not 30 minutes", () => {
   const { say, rows } = setup();
   say("2026-01-09T23:00", "gn !6");
-  assert.match(say("2026-01-10T12:00", "gm 11:30am !8").text, /Fri Jan 9, 11:00 PM → Sat Jan 10, 11:30 AM PT, \*\*12h 30m\*\*/);
+  assert.match(say("2026-01-10T12:00", "gm 11:30am !8").text, /^☀️ 11:00 PM → 11:30 AM, \*\*12h 30m\*\*$/);
   const [r] = rows();
   assert.equal(r.duration_minutes, "750");
   assert.equal(r.bed_time_local, "2026-01-09 23:00:00");
@@ -74,7 +74,7 @@ test("a second gn asks before replacing", () => {
   // Cancel, finish the old night, then gn again.
   assert.match(pick(ask, "Cancel").text, /Kept/);
   say("2026-01-10T23:31", "gm 7am jan 10");
-  assert.match(say("2026-01-10T23:32", "gn").text, /In bed/);
+  assert.match(say("2026-01-10T23:32", "gn").text, /^🌙 11:32 PM$/);
   assert.equal(rows()[0].duration_minutes, "480");
 
   // Replace, even if the button is pressed the next morning.
@@ -102,7 +102,7 @@ test("several old days can be filled in without touching tonight", () => {
   say("2026-12-24T01:00", "gn");
   assert.match(say("2026-12-24T12:00", "gn 11pm dec 20 ET").text, /gm 7am dec 21/);
   say("2026-12-24T12:01", "!4");
-  assert.match(say("2026-12-24T12:02", "gm 7am dec 21 !9").text, /7:00 AM ET, \*\*8h\*\*/);
+  assert.match(say("2026-12-24T12:02", "gm 7am dec 21 !9").text, /11:00 PM → 7:00 AM, \*\*8h\*\*/);
   say("2026-12-24T12:03", "gn 1am dec 22");
   say("2026-12-24T12:04", "gm 9am dec 22");
   say("2026-12-24T12:05", "gn 11pm dec 22");
@@ -164,10 +164,11 @@ test("daylight saving nights use real elapsed time", () => {
 test("sleep can be logged ahead of time", () => {
   const { db, send, rows, pick } = setup();
   const gn = send("2026-12-24T20:00", "gn 11pm today");
-  assert.match(gn.text, /Thu Dec 24, 11:00 PM PT.*ahead of time.*today, 1/s);
+  assert.match(gn.text, /^🌙 11:00 PM\n.*ahead of time.*today, 1/s);
+  assert.equal(db.getOpenSleep("1").bed_ms, at("2026-12-24T23:00"));
   assert.match(send("2026-12-24T20:01", "gm").text, /before your `gn`/);
   const gm = send("2026-12-24T20:02", "gm 7am tomorrow");
-  assert.match(gm.text, /→ Fri Dec 25, 7:00 AM PT, \*\*8h\*\*.*energetic were you today/s);
+  assert.match(gm.text, /→ 7:00 AM, \*\*8h\*\*.*energetic were you today/s);
   assert.equal(pick(gm, "6").choices, undefined); // no question about a morning that hasn't come
   assert.match(send("2026-12-25T07:30", "!8").text, /`gm`/);
   assert.deepEqual(rows().map((r) => [r.duration_minutes, r.evening_energy, r.morning_energy, r.bed_time_source, r.wake_time_source]),
@@ -193,7 +194,7 @@ test("sleep can be logged ahead of time", () => {
 test("gm nap ends a nap, and asks if the gn wasn't marked as one", () => {
   const { db, send, rows, pick } = setup();
   send("2026-01-10T13:00", "gn nap");
-  assert.match(send("2026-01-10T14:00", "gm nap").text, /^😴 Nap: /);
+  assert.match(send("2026-01-10T14:00", "gm nap").text, /^😴 1:00 PM → 2:00 PM, \*\*1h\*\*$/);
 
   send("2026-01-10T15:00", "gn !5");
   const ask = send("2026-01-10T16:00", "gm nap");
