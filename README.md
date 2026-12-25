@@ -127,8 +127,9 @@ The bot needs the **Message Content** intent, the `bot` and `applications.comman
 
 1. Create a project from this GitHub repo.
 2. Attach a **volume** to the service, mounted at `/data`. Without it, the data is lost on every deploy.
-3. Add the variables above, with `DB_PATH=/data/sleep.sqlite`.
-4. Deploy. The logs should say `Bot is ready!`.
+3. Add the variables above, with `DB_PATH=/data/sleep.sqlite`. Also add `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=10`, which gives the bot time to shut down.
+4. Under Settings → Deploy, set the **Custom Start Command** to `node src/index.js`. With `npm start`, Railway reports a crash every time a deploy replaces the old copy.
+5. Deploy. The logs should say `Bot is ready!`.
 
 New Railway accounts start on a 30-day trial. Switch to the Free plan on the Plans page before it ends, then redeploy, or the bot stops and trial volumes can be deleted.
 
