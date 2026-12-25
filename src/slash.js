@@ -26,14 +26,14 @@ function buildSlashCommands() {
       .addStringOption(text("time", "If it wasn't just now, e.g. 11pm"))
       .addStringOption(text("date", "If it was another day, e.g. dec 20 or yesterday. Needs a time"))
       .addBooleanOption(nap)
-      .addIntegerOption(rating("How energetic were you today? 1-10"))
+      .addIntegerOption(rating("How energetic were you today? 1-10. Optional for naps"))
       .addStringOption(text("note", "What you were up to"))
       .addStringOption(zone(JUST_THIS))
       .addUserOption(user),
     make("gm", "Waking up")
       .addStringOption(text("time", "If it wasn't just now, e.g. 7:30am"))
       .addStringOption(text("date", "If it was another day, e.g. dec 20 or yesterday. Needs a time"))
-      .addIntegerOption(rating("How energetic do you feel now? 1-10"))
+      .addIntegerOption(rating("How energetic do you feel now? 1-10. Optional for naps"))
       .addStringOption(text("note", "How you slept"))
       .addStringOption(zone(JUST_THIS))
       .addUserOption(user),
@@ -169,7 +169,7 @@ async function handleInteraction(interaction, { db, client, adminUserId, channel
     username: who.username,
     nowMs: interaction.createdTimestamp,
   });
-  return interaction.reply(toPayload(reply, interaction.user.id));
+  return interaction.reply(toPayload(reply, interaction.user.id, db));
 }
 
 module.exports = { buildSlashCommands, registerSlashCommands, handleInteraction };

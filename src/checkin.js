@@ -5,6 +5,7 @@
 // A request is { userId, username, nowMs, label, ...parsed message }.
 // A reply is { text } or, when the bot has to ask, { text, choices }. Each
 // choice has a label and either the request to run or the text to show.
+const { randomUUID } = require("node:crypto");
 const { DateTime } = require("luxon");
 const { resolveDate } = require("./dates");
 const {
@@ -21,7 +22,6 @@ const {
 } = require("./time");
 
 const MAX_SLEEP_MS = 24 * HOUR;
-const RATE = "`!1`–`!10`";
 
 const userZone = (db, userId) => db.getZone(userId) || DEFAULT_ZONE;
 const problem = (text) => ({ text: `⚠️ ${text} Nothing was logged.` });
@@ -88,9 +88,48 @@ function askReplace(req, open, ms, zone) {
       `If you just forgot the \`gm\`, press Cancel, send something like ${finishExample(open)}, then send your \`gn\` again.`,
     choices: [
       { label: "Replace it", danger: true, request: { ...req, replaceId: open.id } },
-      { label: "Cancel", text: `Kept your \`gn\` from **${bedText(open)}**. The new one wasn't logged.` },
+      { label: "Cancel", quiet: true, text: `Kept your \`gn\` from **${bedText(open)}**. The new one wasn't logged.` },
     ],
   };
+}
+
+// Nights need a rating. The gn or gm waits, with its original time, until one
+// arrives by button or as "!7". `next` is a gn or gm sent in the meantime, which
+// runs straight afterwards so nothing has to be typed twice.
+function askRating(db, waiting) {
+  db.setWaiting(waiting.request.userId, waiting);
+  const { request, about, next } = waiting;
+  const base = { userId: request.userId, username: request.username, nowMs: request.nowMs, waitingId: waiting.id };
+  const question = request.kind === "GN" ? "How energetic were you that day" : "How energetic did you feel when you woke up";
+  const after = next ? ` Then I'll log your \`${next.kind.toLowerCase()}\` too.` : "";
+  return {
+    text: `${request.kind === "GN" ? "🌙" : "☀️"} ${about}\n**${question}, 1–10?** Tap a number or send one like \`!7\`. It isn't saved until you do.${after}`,
+    choices: [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        label: String(i + 1),
+        request: { ...base, kind: "RATING", rating: i + 1, label: `!${i + 1}` },
+      })),
+      { label: "Cancel", quiet: true, request: { ...base, kind: "CANCEL" } },
+    ],
+  };
+}
+
+function answerWaiting(db, waiting, rating) {
+  const { userId } = waiting.request;
+  db.clearWaiting(userId);
+  const saved = handleRequest(db, { ...waiting.request, rating, label: `${waiting.request.label} !${rating}` });
+  // If it needs another answer first (say, something changed), ask that alone.
+  if (!waiting.next || saved.choices) return saved;
+  const next = handleRequest(db, waiting.next);
+  return { ...next, text: `${saved.text}\n${next.text}` };
+}
+
+function handleCancel(db, req) {
+  const waiting = db.getWaiting(req.userId);
+  if (waiting?.id !== req.waitingId) return { text: "That was already answered." };
+  db.clearWaiting(req.userId);
+  const both = waiting.next ? `Neither your \`${waiting.request.kind.toLowerCase()}\` nor your \`${waiting.next.kind.toLowerCase()}\` was logged.` : "Nothing was logged.";
+  return { text: `Cancelled. ${both}` };
 }
 
 function handleGN(db, req) {
@@ -112,6 +151,10 @@ function handleGN(db, req) {
   const replacing = !isOldNight && open;
   if (replacing && req.replaceId !== open.id) return askReplace(req, open, ms, zone);
 
+  if (!req.nap && req.rating == null) {
+    return askRating(db, { id: randomUUID(), request: req, about: `In bed: **${formatDayTime(ms, zone)}**${extras(null, req.note)}` });
+  }
+
   const row = {
     type: req.nap ? "nap" : "sleep",
     status: isOldNight ? "incomplete" : "open",
@@ -128,9 +171,6 @@ function handleGN(db, req) {
   if (isOldNight) lines.push(`Finish it with something like ${finishExample(row)}.`);
   if (replacing) {
     lines.push(`Your \`gn\` from ${bedText(open)} won't count, unless you finish it with something like ${finishExample(open)}.`);
-  }
-  if (!req.nap && req.rating == null) {
-    lines.push(`How energetic were you ${isOldNight ? "that day" : "today"}? ${RATE}`);
   }
   return { text: lines.join("\n") };
 }
@@ -181,24 +221,32 @@ function handleGM(db, req) {
   const overlap = db.findOverlap(req.userId, target.bed_ms, moment.ms);
   if (overlap) return overlapProblem(overlap);
 
+  const isNap = target.type === "nap";
+  const wake = { wake_ms: moment.ms, wake_zone: zone };
+  if (!isNap && req.rating == null) {
+    return askRating(db, { id: randomUUID(), request: req, about: `Slept: ${describeSleep({ ...target, ...wake })}${extras(null, req.note)}` });
+  }
+
   const done = {
     id: target.id,
     status: "complete",
-    wake_ms: moment.ms,
-    wake_zone: zone,
+    ...wake,
     wake_typed: moment.typed,
     morning_rating: req.rating,
     morning_note: req.note,
   };
   db.change(req.userId, req.label, [done]);
 
-  const isNap = target.type === "nap";
-  const ask = isNap || req.rating != null ? "" : `\nHow energetic ${req.date ? "did you feel when you woke up" : "do you feel now"}? ${RATE}`;
-  return { text: `${isNap ? "😴 Nap" : "☀️ Slept"}: ${describeSleep({ ...target, ...done })}${extras(req.rating, req.note)}${ask}` };
+  return { text: `${isNap ? "😴 Nap" : "☀️ Slept"}: ${describeSleep({ ...target, ...done })}${extras(req.rating, req.note)}` };
 }
 
-// A rating on its own always belongs to your latest gn or gm.
+// A rating on its own always belongs to your latest gn or gm, and finishes it
+// if it was waiting for one.
 function handleRating(db, req) {
+  const waiting = db.getWaiting(req.userId);
+  if (req.waitingId && waiting?.id !== req.waitingId) return { text: "That was already answered." };
+  if (waiting) return answerWaiting(db, waiting, req.rating);
+
   const latest = db.latestSleep(req.userId);
   if (!latest) return problem("There's no `gn` or `gm` to rate yet.");
   const evening = latest.status !== "complete";
@@ -272,6 +320,12 @@ function handleZone(db, userId, text) {
 
 function handleRequest(db, req) {
   db.seeUser(req.userId, req.username);
+
+  if (req.kind === "GN" || req.kind === "GM") {
+    const waiting = db.getWaiting(req.userId);
+    if (waiting) return askRating(db, { ...waiting, next: req });
+  }
+
   switch (req.kind) {
     case "GN":
       return handleGN(db, req);
@@ -279,6 +333,8 @@ function handleRequest(db, req) {
       return handleGM(db, req);
     case "RATING":
       return handleRating(db, req);
+    case "CANCEL":
+      return handleCancel(db, req);
     case "ERROR":
       return { text: `⚠️ ${req.message}` };
     default:

@@ -10,18 +10,23 @@ const { buildCsv } = require("../src/export");
 const { buildWeeklySummary } = require("../src/summary");
 const { buildSlashCommands, handleInteraction } = require("../src/slash");
 const { handleMessage } = require("../src/text");
-const { HELP } = require("../src/commands");
+const { HELP, resetLast } = require("../src/commands");
 
 const PT = "America/Los_Angeles";
 const at = (text, zone = PT) => DateTime.fromISO(text, { zone }).toMillis();
 
 function setup() {
   const db = initDb(":memory:");
-  const say = (when, text, userId = "1") => {
+  const send = (when, text, userId = "1") => {
     const parsed = parseMessage(text);
     if (!parsed) return null;
     const nowMs = typeof when === "string" ? at(when) : when;
     return handleRequest(db, { ...parsed, userId, username: `user${userId}`, nowMs, label: text });
+  };
+  // Like send, but answers 5 if the bot asks for a rating.
+  const say = (when, text, userId = "1") => {
+    const reply = send(when, text, userId);
+    return reply?.choices?.length === 11 ? pick(reply, "5") : reply;
   };
   const rows = () => {
     const [head, ...lines] = buildCsv(db.completedSleeps()).trim().split("\n");
@@ -33,7 +38,7 @@ function setup() {
     const c = reply.choices.find((x) => x.label === label);
     return c.request ? handleRequest(db, c.request) : { text: c.text };
   };
-  return { db, say, rows, night, pick };
+  return { db, send, say, rows, night, pick };
 }
 
 test("clock times are clear, ambiguous, or rejected", () => {
@@ -70,11 +75,11 @@ test("chat is ignored, but a garbled command is never silently dropped", () => {
 
 test("missing am/pm always asks, whatever time of day it is", () => {
   for (const when of ["2026-01-10T02:50", "2026-01-10T09:30", "2026-01-10T14:50", "2026-01-10T15:00", "2026-01-10T22:00"]) {
-    const { db, say } = setup();
+    const { db, say, pick } = setup();
     const reply = say(when, "gn (8:54)");
     assert.deepEqual(reply.choices.map((c) => c.label), ["8:54 AM", "8:54 PM"]);
     assert.equal(db.openSleep("1"), null);
-    handleRequest(db, reply.choices[1].request);
+    pick(pick(reply, "8:54 PM"), "5");
     const { bed_ms } = db.openSleep("1");
     assert.equal(DateTime.fromMillis(bed_ms, { zone: PT }).toFormat("HH:mm"), "20:54");
     assert.ok(bed_ms <= at(when));
@@ -133,7 +138,7 @@ test("a second gn asks before replacing", () => {
 
   // Replace, even if the button is pressed the next morning.
   const again = say("2026-01-11T00:30", "gn");
-  pick(again, "Replace it");
+  pick(pick(again, "Replace it"), "5");
   assert.equal(db.openSleep("1").bed_ms, at("2026-01-11T00:30"));
   assert.match(pick(again, "Replace it").text, /Replace it with/); // a stale button asks again
   say("2026-01-11T07:30", "gm");
@@ -198,14 +203,14 @@ test("several old days can be filled in without touching tonight", () => {
   assert.equal(db.openSleep("1").bed_ms, at("2026-12-24T01:00"));
   say("2026-12-24T12:08", "gm 9am");
   assert.deepEqual(rows().map((r) => [r.wake_date, r.duration_minutes, r.evening_energy, r.morning_energy]), [
-    ["2026-12-21", "480", "4", "9"], ["2026-12-22", "480", "", ""], ["2026-12-23", "480", "", "3"], ["2026-12-24", "480", "", ""],
+    ["2026-12-21", "480", "4", "9"], ["2026-12-22", "480", "5", "5"], ["2026-12-23", "480", "5", "3"], ["2026-12-24", "480", "5", "5"],
   ]);
   assert.match(say("2026-12-24T12:09", "gm 7am dec 10").text, /no unfinished `gn`/);
 });
 
 test("a missing am/pm is still asked for when there's a date", () => {
   const { db, say, pick } = setup();
-  pick(say("2026-12-24T12:00", "gn 8:54 yesterday"), "8:54 PM");
+  pick(pick(say("2026-12-24T12:00", "gn 8:54 yesterday"), "8:54 PM"), "5");
   assert.equal(db.openSleep("1").bed_ms, at("2026-12-23T20:54"));
 });
 
@@ -263,12 +268,12 @@ test("reset and undo step back and forward exactly", () => {
     ["2026-01-08T23:00", "gn"], ["2026-01-09T23:00", 'gn "x"', "Replace it"], ["2026-01-09T23:01", "!4"], ["2026-01-10T07:00", "gm !3"], ["2026-01-10T07:01", "!9"],
   ]) {
     const reply = say(when, text);
-    if (button) pick(reply, button);
+    if (button) pick(pick(reply, button), "5");
     states.push(JSON.stringify([db.latestSleep("1"), db.countIncomplete()]));
   }
   const now = () => JSON.stringify([db.latestSleep("1"), db.countIncomplete()]);
   for (let i = 4; i >= 1; i--) { db.resetLast("1"); assert.equal(now(), states[i]); }
-  assert.equal(db.resetLast("1"), "gn");
+  assert.equal(db.resetLast("1"), "gn !5");
   assert.equal(db.latestSleep("1"), null);
   assert.equal(db.resetLast("1"), null);
   for (let i = 1; i <= 5; i++) { db.undo("1"); assert.equal(now(), states[i]); }
@@ -337,6 +342,72 @@ test("CSV escapes notes", () => {
   assert.match(buildCsv(db.completedSleeps()), /,"pset, then 'sleep' finally",/);
 });
 
+test("nights need a rating before they are saved, and keep their original time", () => {
+  const { db, send, rows, pick } = setup();
+  const ask = send("2026-01-09T23:00", 'gn "x"');
+  assert.match(ask.text, /isn't saved/);
+  assert.equal(ask.choices.length, 11);
+  assert.equal(db.openSleep("1"), null);
+  assert.match(send("2026-01-09T23:20", "!4").text, /In bed: \*\*Fri Jan 9, 11:00 PM PT\*\* · 4\/10 · "x"/);
+  assert.equal(db.openSleep("1").bed_ms, at("2026-01-09T23:00"));
+  assert.equal(pick(ask, "9").text, "That was already answered.");
+
+  const wake = send("2026-01-10T07:00", "gm");
+  assert.equal(rows().length, 0);
+  pick(wake, "8");
+  assert.deepEqual(rows().map((r) => [r.duration_minutes, r.evening_energy, r.morning_energy]), [["480", "4", "8"]]);
+});
+
+test("a gm sent while the gn still needs a rating is logged right after it", () => {
+  const { db, send, rows, pick } = setup();
+  send("2026-01-09T23:00", "gn");
+  const ask = send("2026-01-10T07:00", "gm !8");
+  assert.match(ask.text, /In bed.*Then I'll log your `gm` too/s);
+  const done = pick(ask, "3");
+  assert.match(done.text, /In bed.*Slept/s);
+  assert.deepEqual(rows().map((r) => [r.duration_minutes, r.evening_energy, r.morning_energy]), [["480", "3", "8"]]);
+
+  // Neither rated: asks for one, then the other.
+  send("2026-01-10T23:00", "gn");
+  send("2026-01-11T07:00", "gm");
+  const second = send("2026-01-11T07:01", "!2");
+  assert.match(second.text, /woke up/);
+  send("2026-01-11T07:02", "!9");
+  assert.deepEqual([rows()[1].duration_minutes, rows()[1].evening_energy, rows()[1].morning_energy], ["480", "2", "9"]);
+
+  // Same the other way: an unrated gm, then tonight's gn.
+  send("2026-01-11T23:00", "gn !5");
+  send("2026-01-12T07:00", "gm");
+  send("2026-01-12T23:00", "gn !6");
+  send("2026-01-12T23:01", "!7");
+  assert.equal(rows()[2].morning_energy, "7");
+  assert.equal(db.openSleep("1").bed_ms, at("2026-01-12T23:00"));
+});
+
+test("a waiting gn can be cancelled or reset", () => {
+  const { db, send, pick } = setup();
+  assert.match(pick(send("2026-01-09T23:00", "gn"), "Cancel").text, /Nothing was logged/);
+  send("2026-01-09T23:00", "gn");
+  assert.match(resetLast(db, "1"), /waiting for a rating/);
+  assert.equal(db.getWaiting("1"), null);
+  assert.equal(db.openSleep("1"), null);
+});
+
+test("naps take a rating but never need one", () => {
+  const { send, rows } = setup();
+  send("2026-01-10T13:00", 'gn !8 nap "yummy lunch"');
+  send("2026-01-10T14:00", "gm");
+  send("2026-01-10T16:00", "gn nap");
+  send("2026-01-10T17:00", "gm !6");
+  send("2026-01-10T17:01", "!7");
+  assert.deepEqual(rows().map((r) => [r.type, r.evening_energy, r.morning_energy]), [["nap", "8", ""], ["nap", "", "7"]]);
+});
+
+test("every example in the help text works", () => {
+  for (const [, text] of HELP.matchAll(/`(g[nm] [^`]+)`/g)) assert.ok(["GN", "GM"].includes(parseMessage(text).kind), text);
+  assert.equal(resolveZone("EST"), "America/New_York");
+});
+
 // ---------- Discord wiring, with stand-ins for Discord's objects ----------
 
 const context = (db) => ({
@@ -364,8 +435,8 @@ test("text commands and admin targeting", async () => {
   await chat(db, "1", "!tz CT");
   assert.equal(db.getZone("1"), "America/Chicago");
   assert.match((await chat(db, "1", "!reset all"))[0].content, /Only the admin/);
-  await chat(db, "1", "gn 1am 3 days ago");
-  await chat(db, "1", "gm 2am 3 days ago");
+  await chat(db, "1", "gn 1am 3 days ago !5");
+  await chat(db, "1", "gm 2am 3 days ago !5");
   assert.match((await chat(db, "1", "!history"))[0].content, /1h/);
   assert.match((await chat(db, "1", "!delete 999"))[0].content, /no entry/);
   const [dm, note] = await chat(db, "1", "!export");
@@ -379,7 +450,7 @@ test("text commands and admin targeting", async () => {
 
 test("am/pm buttons only work once, for the person asked", async () => {
   const { db } = setup();
-  const [{ components }] = await chat(db, "1", "gn 8:54", at("2026-01-10T12:00"));
+  const [{ components }] = await chat(db, "1", "gn 8:54 !5", at("2026-01-10T12:00"));
   const customId = components[0].toJSON().components[1].custom_id;
   const press = async (id) => {
     const out = {};
@@ -391,7 +462,13 @@ test("am/pm buttons only work once, for the person asked", async () => {
   };
   assert.match((await press("2")).reply.content, /Only the person/);
   assert.match((await press("1")).update.content, /Fri Jan 9, 8:54 PM PT/);
-  assert.match((await press("1")).update.content, /expired/);
+  assert.match((await press("1")).update.content, /no longer work/);
+});
+
+test("rating buttons are laid out in rows Discord accepts", async () => {
+  const { db } = setup();
+  const [{ components }] = await chat(db, "1", "gn");
+  assert.deepEqual(components.map((r) => r.toJSON().components.length), [5, 5, 1]);
 });
 
 test("slash commands are valid and follow the same rules", async () => {
@@ -411,8 +488,8 @@ test("slash commands are valid and follow the same rules", async () => {
   assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /Nap started: \*\*Fri Jan 9, 11:00 PM ET\*\* · "hi"/);
   assert.match(await run("gm", {}, "2026-01-10T12:00"), /ET, \*\*16h\*\*/);
   assert.match(await run("gn", { time: "8:54" }, "2026-01-10T22:00"), /8:54 AM\*\* or/);
-  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026" }, "2026-01-11T09:00"), /Mon Jan 5, 11:00 PM PT/);
-  assert.match(await run("gm", { time: "7am", date: "the 6th" }, "2026-01-11T09:00"), /8h/);
+  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026", rating: 5 }, "2026-01-11T09:00"), /Mon Jan 5, 11:00 PM PT/);
+  assert.match(await run("gm", { time: "7am", date: "the 6th", rating: 5 }, "2026-01-11T09:00"), /8h/);
   assert.match(await run("gn", { date: "jan 5" }, "2026-01-11T09:00"), /Add the time/);
   assert.match(await run("gn", { time: "11pm", date: "blah" }, "2026-01-11T09:00"), /as a date/);
   assert.match(await run("history", {}, "2026-01-11T09:00"), /2 of 2/);

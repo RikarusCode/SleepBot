@@ -25,7 +25,7 @@ Add extras to `gn` or `gm` in any order:
 gn 11pm ET !7 "long day"
 ```
 
-- `!7` is an energy rating
+- `!7` is an energy rating, required for nights and optional for naps
 - `"long day"` is a note
 - `ET` is a time zone for this sleep only
 
@@ -37,9 +37,12 @@ The bot never guesses, and it always replies with exactly what it saved.
 
 1. **Times need am or pm**, unless they are clearly 24-hour (`21:15`, `0:30`). If it's missing, the bot asks with two buttons.
 2. **Without a date, a time means the last time it was that time.** It is never in the future. If it's coming up within an hour, the bot tells you to wait.
-3. **Only one `gn` can be open.** A second one asks before replacing it. Nothing is saved until you press a button, which works for 24 hours or until the bot restarts.
-4. **A rating on its own goes to your latest `gn` or `gm`.**
-5. **Sleeps can't overlap or last more than 24 hours.** The bot refuses and says why.
+3. **Nights need an energy rating** for both `gn` and `gm`. Without one, the bot shows buttons from 1 to 10 and saves once you answer, using the original time. Sending `!7` answers it too. If you send a `gm` while your `gn` is still waiting, the bot asks for the missing rating and then logs both.
+4. **Only one `gn` can be open.** A second one asks before replacing it.
+5. **A rating on its own goes to your latest `gn` or `gm`.**
+6. **Sleeps can't overlap or last more than 24 hours.** The bot refuses and says why.
+
+Buttons work for a week, even if the bot restarts.
 
 A `gn` that never got a `gm` is left out of stats and the CSV until you finish it.
 
@@ -61,7 +64,7 @@ Common names all work: `CT`, `CST`, `central`, `Central Time`, `US Central`, `Ch
 
 ### Naps
 
-Naps add to that day's total sleep. They don't count as the longest or shortest sleep, and the bot doesn't ask for ratings.
+Naps add to that day's total sleep. They don't count as the longest or shortest sleep, and ratings are optional.
 
 ## The CSV
 
@@ -79,7 +82,7 @@ One row per completed sleep or nap, oldest first. Empty cells mean no data.
 | `duration_minutes` | Real time asleep, correct across zones and daylight saving |
 | `bed_hour_from_midnight` | Local bedtime as a number from -12 to 12: 11 PM is `-1`, 1:30 AM is `1.5`. Safe to average |
 | `wake_hour` | Local wake time as a number: 7:30 AM is `7.5` |
-| `evening_energy`, `morning_energy` | Ratings from 1 to 10 |
+| `evening_energy`, `morning_energy` | Ratings from 1 to 10. Can be empty for naps |
 | `evening_note`, `morning_note` | Notes from `gn` and `gm` |
 | `bed_time_was_typed`, `wake_time_was_typed` | `true` if entered from memory, `false` if it was the moment of the message |
 

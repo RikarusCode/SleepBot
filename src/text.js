@@ -54,7 +54,7 @@ async function handleMessage(message, { db, client, adminUserId }) {
     nowMs: message.createdTimestamp,
     label: raw,
   });
-  await say(toPayload(reply, message.author.id));
+  await say(toPayload(reply, message.author.id, db));
 }
 
 module.exports = { handleMessage };

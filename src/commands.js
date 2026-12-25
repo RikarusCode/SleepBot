@@ -8,74 +8,83 @@ const { handleRequest } = require("./checkin");
 const { HOUR } = require("./time");
 
 const HELP = `**SleepBot** 💤
-\`gn\` going to bed · \`gm\` waking up
+Good Night: gn, good night, etc.
+Good Morning: gm, good morning, etc.
 
-**Forgot to send it?** Add the time, with am or pm:
-\`gn 11pm\` · \`gm 7:30am\`
+Add energy ratings from 1-10:
+\`gn !5\`
 
-**From another day?** Add the date too:
-\`gn 11pm dec 20\` · \`gm 7am dec 21\` · \`gm 7am yesterday\`
+Add notes or other clarifications:
+\`gn 11:34 pm !6\`
+\`gm 7am dec 21\`
+\`gn 11pm CST !7 "long day"\`
+\`gn !8 nap "yummy lunch"\`
 
-**Optional extras**, in any order: \`gn 11pm ET !7 "long day"\`
-\`nap\` it's a nap (end it with a normal \`gm\`)
-\`!7\` energy from 1 to 10
-\`"long day"\` a note
-\`ET\` time zone for this sleep only
+**only past times will be accepted, please do not enter future times predictively**
 
-**After you log**
-\`!7\` rate your latest \`gn\` or \`gm\`
+**Other Commands**
 \`!history\` see your past entries and their numbers
 \`!delete 12\` delete entry 12
 \`!reset last\` take back the last thing you did
 \`!undo\` reverse a delete or reset
-
-**Settings and data**
-\`!tz central\` set your time zone (everyone starts on Pacific)
+\`!tz EST\` set your time zone
 \`!export\` get everyone's data as a CSV in a DM`;
 
 // ---------- buttons ----------
 
-// Kept for a day, so a "Replace it?" missed at night still works in the morning.
-const QUESTION_LIFETIME = 24 * HOUR;
-const questions = new Map(); // key -> { askedBy, choices, expiresAt }
+// Buttons keep working for a week, even if the bot restarts.
+const QUESTION_LIFETIME = 7 * 24 * HOUR;
+const BUTTONS_PER_ROW = 5; // Discord's limit
+
+function buttonStyle(choice) {
+  if (choice.danger) return ButtonStyle.Danger;
+  return choice.quiet ? ButtonStyle.Secondary : ButtonStyle.Primary;
+}
 
 // Turns a reply from checkin.js into something Discord can send.
-function toPayload(reply, askedBy) {
+function toPayload(reply, askedBy, db) {
   if (!reply.choices) return { content: reply.text, components: [] };
 
-  const now = Date.now();
-  for (const [key, q] of questions) if (q.expiresAt < now) questions.delete(key);
   const key = randomUUID();
-  questions.set(key, { askedBy, choices: reply.choices, expiresAt: now + QUESTION_LIFETIME });
+  db.addQuestion(key, askedBy, reply.choices, Date.now() + QUESTION_LIFETIME);
 
   const buttons = reply.choices.map((choice, i) =>
-    new ButtonBuilder().setCustomId(`ask:${key}:${i}`).setLabel(choice.label).setStyle(choice.danger ? ButtonStyle.Danger : choice.text ? ButtonStyle.Secondary : ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`ask:${key}:${i}`).setLabel(choice.label).setStyle(buttonStyle(choice)),
   );
-  return { content: reply.text, components: [new ActionRowBuilder().addComponents(buttons)] };
+  const components = [];
+  for (let i = 0; i < buttons.length; i += BUTTONS_PER_ROW) {
+    components.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + BUTTONS_PER_ROW)));
+  }
+  return { content: reply.text, components };
 }
 
 async function handleButton(interaction, db) {
   const [type, key, index] = interaction.customId.split(":");
   if (type !== "ask") return;
 
-  const question = questions.get(key);
-  if (!question || question.expiresAt < Date.now()) {
-    await interaction.update({ content: "This question expired. Nothing was logged, so please send it again.", components: [] });
+  const question = db.getQuestion(key, Date.now());
+  if (!question) {
+    await interaction.update({ content: "These buttons no longer work. Send `!history` to see what's logged.", components: [] });
     return;
   }
   if (interaction.user.id !== question.askedBy) {
     await interaction.reply({ content: "Only the person who sent this can answer it.", ephemeral: true });
     return;
   }
-  questions.delete(key);
+  db.deleteQuestion(key);
   const choice = question.choices[Number(index)];
   const reply = choice.request ? handleRequest(db, choice.request) : { text: choice.text };
-  await interaction.update(toPayload(reply, question.askedBy));
+  await interaction.update(toPayload(reply, question.askedBy, db));
 }
 
 // ---------- reset, undo, export ----------
 
 function resetLast(db, userId) {
+  const waiting = db.getWaiting(userId);
+  if (waiting) {
+    db.clearWaiting(userId);
+    return `♻️ Took back: \`${clean(waiting.request.label)}\`, which was still waiting for a rating.`;
+  }
   const label = db.resetLast(userId);
   return label
     ? `♻️ Took back: \`${clean(label)}\`. Changed your mind? Send \`!undo\`.`
