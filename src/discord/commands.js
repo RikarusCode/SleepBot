@@ -8,14 +8,14 @@ const { showHistory, deleteEntry, resetLast, undo, timeZone } = require("../core
 const { buildCsv } = require("../reports/csv");
 
 const HELP = `**SleepBot** 💤
-Good Night: gn, good night, etc.
-Good Morning: gm, good morning, etc.
+**Good Night:** gn, good night, etc.
+**Good Morning:** gm, good morning, etc.
 
-Add energy ratings from 1-10:
+**Add energy ratings from 1-10:**
 \`gn !5\`
 **energy ratings are mandatory**
 
-Add notes or other clarifications:
+**Add notes or other clarifications:**
 \`gn 11:34 pm !6\`
 \`gm 7am dec 21\`
 \`gn 11pm CST !7 "long day"\`
