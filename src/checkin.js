@@ -5,7 +5,6 @@
 // A request is { userId, username, nowMs, label, ...parsed message }.
 // A reply is { text } or, when the bot has to ask, { text, choices }. Each
 // choice has a label and either the request to run or the text to show.
-const { randomUUID } = require("node:crypto");
 const { DateTime } = require("luxon");
 const { resolveDate } = require("./dates");
 const {
@@ -73,8 +72,22 @@ function describeSleep(row) {
   return `${bed} → ${wake}, **${formatDuration(Math.round((row.wake_ms - row.bed_ms) / 60000))}**`;
 }
 
-function extras(rating, note) {
-  return `${rating != null ? ` · ${rating}/10` : ""}${note ? ` · "${note}"` : ""}`;
+// What the bot says after saving something: exactly what is now stored.
+function describeSaved(row) {
+  const nap = row.type === "nap";
+  const parts = [];
+  if (row.status === "complete") {
+    parts.push(`${nap ? "😴 Nap" : "☀️ Slept"}: ${describeSleep(row)}`);
+    if (row.evening_rating != null) parts.push(`${nap ? "before" : "evening"} ${row.evening_rating}/10`);
+    if (row.morning_rating != null) parts.push(`${nap ? "after" : "morning"} ${row.morning_rating}/10`);
+    if (row.morning_note) parts.push(`"${row.morning_note}"`);
+  } else {
+    parts.push(`${nap ? "😴 Nap started" : "🌙 In bed"}: **${bedText(row)}**`);
+    if (row.evening_rating != null) parts.push(`${row.evening_rating}/10`);
+    if (row.evening_note) parts.push(`"${row.evening_note}"`);
+  }
+  const tip = row.status === "incomplete" ? `\nFinish it with something like ${finishExample(row)}.` : "";
+  return parts.join(" · ") + tip;
 }
 
 function overlapProblem(row) {
@@ -93,43 +106,43 @@ function askReplace(req, open, ms, zone) {
   };
 }
 
-// Nights need a rating. The gn or gm waits, with its original time, until one
-// arrives by button or as "!7". `next` is a gn or gm sent in the meantime, which
-// runs straight afterwards so nothing has to be typed twice.
-function askRating(db, waiting) {
-  db.setWaiting(waiting.request.userId, waiting);
-  const { request, about, next } = waiting;
-  const base = { userId: request.userId, username: request.username, nowMs: request.nowMs, waitingId: waiting.id };
-  const question = request.kind === "GN" ? "How energetic were you that day" : "How energetic did you feel when you woke up";
-  const after = next ? ` Then I'll log your \`${next.kind.toLowerCase()}\` too.` : "";
-  return {
-    text: `${request.kind === "GN" ? "🌙" : "☀️"} ${about}\n**${question}, 1–10?** Tap a number or send one like \`!7\`. It isn't saved until you do.${after}`,
-    choices: [
-      ...Array.from({ length: 10 }, (_, i) => ({
-        label: String(i + 1),
-        request: { ...base, kind: "RATING", rating: i + 1, label: `!${i + 1}` },
-      })),
-      { label: "Cancel", quiet: true, request: { ...base, kind: "CANCEL" } },
-    ],
-  };
+// Anything over a day ago is too old to expect a rating for.
+const isOlder = (req, ms) => req.nowMs - ms > 24 * HOUR;
+
+// Adds 1-10 buttons to a reply about an entry that is already saved. The user
+// can press one, send "!7", or ignore it: the entry stays either way.
+//   field: "evening_rating" or "morning_rating"
+//   older: the night is long past, so the rating is clearly optional
+function askRating(db, req, text, { sleepId, field, older }) {
+  const evening = field === "evening_rating";
+  const reminder = evening && db.getSleep(req.userId, sleepId).status === "complete";
+  let question;
+  if (reminder) question = "You didn't rate last night. **How energetic were you yesterday, 1–10?**";
+  else if (older) question = `**How energetic ${evening ? "were you that day" : "did you feel when you woke up"}, 1–10?** Optional, skip it if you don't remember.`;
+  else question = `**How energetic ${evening ? "were you today" : "do you feel now"}, 1–10?** Tap a number or send one like \`!7\`.`;
+
+  db.setAsking(req.userId, { sleepId, field, older });
+  const base = { userId: req.userId, username: req.username, nowMs: req.nowMs, sleepId, field, older };
+  const choices = Array.from({ length: 10 }, (_, i) => ({
+    label: String(i + 1),
+    request: { ...base, kind: "RATING", rating: i + 1, label: `!${i + 1}` },
+  }));
+  if (older || reminder) choices.push({ label: "Skip", quiet: true, request: { ...base, kind: "SKIP" } });
+  return { text: `${text}\n${question}`, choices };
 }
 
-function answerWaiting(db, waiting, rating) {
-  const { userId } = waiting.request;
-  db.clearWaiting(userId);
-  const saved = handleRequest(db, { ...waiting.request, rating, label: `${waiting.request.label} !${rating}` });
-  // If it needs another answer first (say, something changed), ask that alone.
-  if (!waiting.next || saved.choices) return saved;
-  const next = handleRequest(db, waiting.next);
-  return { ...next, text: `${saved.text}\n${next.text}` };
+// After last night's rating is given or skipped, ask about this morning.
+function afterRating(db, req, text, { sleepId, field, older }) {
+  db.clearAsking(req.userId);
+  const row = db.getSleep(req.userId, sleepId);
+  const needsMorning = field === "evening_rating" && row.status === "complete" && row.type === "sleep" && row.morning_rating == null;
+  return needsMorning && !older ? askRating(db, req, text, { sleepId, field: "morning_rating", older }) : { text };
 }
 
-function handleCancel(db, req) {
-  const waiting = db.getWaiting(req.userId);
-  if (waiting?.id !== req.waitingId) return { text: "That was already answered." };
-  db.clearWaiting(req.userId);
-  const both = waiting.next ? `Neither your \`${waiting.request.kind.toLowerCase()}\` nor your \`${waiting.next.kind.toLowerCase()}\` was logged.` : "Nothing was logged.";
-  return { text: `Cancelled. ${both}` };
+function handleSkip(db, req) {
+  const row = db.getSleep(req.userId, req.sleepId);
+  if (!row) return { text: "That entry was deleted." };
+  return afterRating(db, req, describeSaved(row), req);
 }
 
 function handleGN(db, req) {
@@ -151,10 +164,6 @@ function handleGN(db, req) {
   const replacing = !isOldNight && open;
   if (replacing && req.replaceId !== open.id) return askReplace(req, open, ms, zone);
 
-  if (!req.nap && req.rating == null) {
-    return askRating(db, { id: randomUUID(), request: req, about: `In bed: **${formatDayTime(ms, zone)}**${extras(null, req.note)}` });
-  }
-
   const row = {
     type: req.nap ? "nap" : "sleep",
     status: isOldNight ? "incomplete" : "open",
@@ -167,12 +176,15 @@ function handleGN(db, req) {
   };
   db.change(req.userId, req.label, [...(replacing ? [{ id: open.id, status: "incomplete" }] : []), row]);
 
-  const lines = [`${req.nap ? "😴 Nap started" : "🌙 In bed"}: **${formatDayTime(ms, zone)}**${extras(req.rating, req.note)}`];
-  if (isOldNight) lines.push(`Finish it with something like ${finishExample(row)}.`);
+  db.clearAsking(req.userId);
+  const saved = db.latestSleep(req.userId);
+  const lines = [describeSaved(saved)];
   if (replacing) {
     lines.push(`Your \`gn\` from ${bedText(open)} won't count, unless you finish it with something like ${finishExample(open)}.`);
   }
-  return { text: lines.join("\n") };
+  const text = lines.join("\n");
+  if (req.nap || req.rating != null) return { text };
+  return askRating(db, req, text, { sleepId: saved.id, field: "evening_rating", older: isOlder(req, ms) });
 }
 
 function handleGM(db, req) {
@@ -221,40 +233,62 @@ function handleGM(db, req) {
   const overlap = db.findOverlap(req.userId, target.bed_ms, moment.ms);
   if (overlap) return overlapProblem(overlap);
 
-  const isNap = target.type === "nap";
-  const wake = { wake_ms: moment.ms, wake_zone: zone };
-  if (!isNap && req.rating == null) {
-    return askRating(db, { id: randomUUID(), request: req, about: `Slept: ${describeSleep({ ...target, ...wake })}${extras(null, req.note)}` });
+  // "gm nap" for a gn that wasn't marked as a nap: ask which it was.
+  if (req.nap && target.type !== "nap" && req.wasNap == null) {
+    return {
+      text: `⚠️ Your \`gn\` from **${bedText(target)}** wasn't marked as a nap. **Was it a nap?** Your \`gm\` isn't saved until you answer.`,
+      choices: [
+        { label: "Yes, a nap", request: { ...req, wasNap: true } },
+        { label: "No, a night's sleep", quiet: true, request: { ...req, wasNap: false } },
+      ],
+    };
   }
 
-  const done = {
-    id: target.id,
-    status: "complete",
-    ...wake,
-    wake_typed: moment.typed,
-    morning_rating: req.rating,
-    morning_note: req.note,
-  };
-  db.change(req.userId, req.label, [done]);
+  db.change(req.userId, req.label, [
+    {
+      id: target.id,
+      type: req.wasNap ? "nap" : target.type,
+      status: "complete",
+      wake_ms: moment.ms,
+      wake_zone: zone,
+      wake_typed: moment.typed,
+      morning_rating: req.rating,
+      morning_note: req.note,
+    },
+  ]);
 
-  return { text: `${isNap ? "😴 Nap" : "☀️ Slept"}: ${describeSleep({ ...target, ...done })}${extras(req.rating, req.note)}` };
+  db.clearAsking(req.userId);
+  const saved = db.getSleep(req.userId, target.id);
+  const text = describeSaved(saved);
+  if (saved.type === "nap") return { text };
+
+  const older = isOlder(req, moment.ms);
+  // One reminder about last night, but never about older nights.
+  if (saved.evening_rating == null && !older) {
+    return askRating(db, req, text, { sleepId: saved.id, field: "evening_rating", older });
+  }
+  if (saved.morning_rating == null) {
+    return askRating(db, req, text, { sleepId: saved.id, field: "morning_rating", older });
+  }
+  return { text };
 }
 
-// A rating on its own always belongs to your latest gn or gm, and finishes it
-// if it was waiting for one.
+// A button rates the entry it was shown for. A rating on its own answers the
+// question the bot asked last, or else goes to your latest gn or gm.
 function handleRating(db, req) {
-  const waiting = db.getWaiting(req.userId);
-  if (req.waitingId && waiting?.id !== req.waitingId) return { text: "That was already answered." };
-  if (waiting) return answerWaiting(db, waiting, req.rating);
+  const button = req.sleepId != null;
+  const about = button ? req : db.getAsking(req.userId);
+  const row = about ? db.getSleep(req.userId, about.sleepId) : db.latestSleep(req.userId);
+  if (!row) return button ? { text: "That entry was deleted." } : problem("There's no `gn` or `gm` to rate yet.");
 
-  const latest = db.latestSleep(req.userId);
-  if (!latest) return problem("There's no `gn` or `gm` to rate yet.");
-  const evening = latest.status !== "complete";
-  db.change(req.userId, req.label, [
-    { id: latest.id, [evening ? "evening_rating" : "morning_rating"]: req.rating },
-  ]);
-  const about = evening ? `your \`gn\` at ${bedText(latest)}` : `your \`gm\` at ${formatDayTime(latest.wake_ms, latest.wake_zone)}`;
-  return { text: `✅ **${req.rating}/10** for ${about}.` };
+  const field = about?.field ?? (row.status === "complete" ? "morning_rating" : "evening_rating");
+  db.change(req.userId, req.label, [{ id: row.id, [field]: req.rating, keepOrder: true }]);
+
+  const saved = db.getSleep(req.userId, row.id);
+  const text = button
+    ? describeSaved(saved)
+    : `✅ **${req.rating}/10** for your ${field === "evening_rating" ? `\`gn\` at ${bedText(row)}` : `\`gm\` at ${formatDayTime(row.wake_ms, row.wake_zone)}`}.`;
+  return afterRating(db, req, text, { sleepId: row.id, field, older: about?.older ?? true });
 }
 
 // ---------- history and delete ----------
@@ -301,6 +335,7 @@ function handleDelete(db, { userId, nowMs, label, id }) {
   const row = db.getSleep(userId, Number(number));
   if (!row) return { text: `⚠️ There's no entry \`#${number}\`. Send \`!history\` to see the numbers. Nothing was deleted.` };
   db.change(userId, label, [{ id: row.id, deleted: true }]);
+  db.clearAsking(userId);
   return { text: `🗑️ Deleted ${describeEntry(row, nowMs)}\nTo bring it back, send \`!undo\`.` };
 }
 
@@ -321,11 +356,6 @@ function handleZone(db, userId, text) {
 function handleRequest(db, req) {
   db.seeUser(req.userId, req.username);
 
-  if (req.kind === "GN" || req.kind === "GM") {
-    const waiting = db.getWaiting(req.userId);
-    if (waiting) return askRating(db, { ...waiting, next: req });
-  }
-
   switch (req.kind) {
     case "GN":
       return handleGN(db, req);
@@ -333,8 +363,8 @@ function handleRequest(db, req) {
       return handleGM(db, req);
     case "RATING":
       return handleRating(db, req);
-    case "CANCEL":
-      return handleCancel(db, req);
+    case "SKIP":
+      return handleSkip(db, req);
     case "ERROR":
       return { text: `⚠️ ${req.message}` };
     default:

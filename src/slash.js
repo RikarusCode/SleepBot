@@ -33,6 +33,7 @@ function buildSlashCommands() {
     make("gm", "Waking up")
       .addStringOption(text("time", "If it wasn't just now, e.g. 7:30am"))
       .addStringOption(text("date", "If it was another day, e.g. dec 20 or yesterday. Needs a time"))
+      .addBooleanOption(nap)
       .addIntegerOption(rating("How energetic do you feel now? 1-10. Optional for naps"))
       .addStringOption(text("note", "How you slept"))
       .addStringOption(zone(JUST_THIS))

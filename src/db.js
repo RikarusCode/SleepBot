@@ -67,14 +67,14 @@ function initDb(dbPath) {
     );
     CREATE INDEX IF NOT EXISTS idx_changes_user ON changes(user_id, reverted);
 
-    -- A gn or gm that will be saved once its rating arrives. One per user.
-    CREATE TABLE IF NOT EXISTS waiting (
+    -- The rating question each user was asked last, so "!7" can answer it.
+    CREATE TABLE IF NOT EXISTS asking (
       user_id TEXT PRIMARY KEY,
       data_json TEXT NOT NULL
     );
 
     -- Buttons that haven't been pressed yet. Stored so they survive a restart.
-    CREATE TABLE IF NOT EXISTS questions (
+    CREATE TABLE IF NOT EXISTS buttons (
       key TEXT PRIMARY KEY,
       asked_by TEXT NOT NULL,
       choices_json TEXT NOT NULL,
@@ -124,13 +124,13 @@ function initDb(dbPath) {
     lastChange: db.prepare(`SELECT * FROM changes WHERE user_id = ? AND reverted = 0 ORDER BY id DESC LIMIT 1`),
     lastReverted: db.prepare(`SELECT * FROM changes WHERE user_id = ? AND reverted = 1 ORDER BY id ASC LIMIT 1`),
     setReverted: db.prepare(`UPDATE changes SET reverted = ? WHERE id = ?`),
-    getWaiting: db.prepare(`SELECT data_json FROM waiting WHERE user_id = ?`),
-    setWaiting: db.prepare(`INSERT OR REPLACE INTO waiting (user_id, data_json) VALUES (?, ?)`),
-    clearWaiting: db.prepare(`DELETE FROM waiting WHERE user_id = ?`),
-    addQuestion: db.prepare(`INSERT INTO questions (key, asked_by, choices_json, expires_ms) VALUES (?, ?, ?, ?)`),
-    getQuestion: db.prepare(`SELECT * FROM questions WHERE key = ?`),
-    deleteQuestion: db.prepare(`DELETE FROM questions WHERE key = ?`),
-    expireQuestions: db.prepare(`DELETE FROM questions WHERE expires_ms < ?`),
+    getAsking: db.prepare(`SELECT data_json FROM asking WHERE user_id = ?`),
+    setAsking: db.prepare(`INSERT OR REPLACE INTO asking (user_id, data_json) VALUES (?, ?)`),
+    clearAsking: db.prepare(`DELETE FROM asking WHERE user_id = ?`),
+    addQuestion: db.prepare(`INSERT INTO buttons (key, asked_by, choices_json, expires_ms) VALUES (?, ?, ?, ?)`),
+    getQuestion: db.prepare(`SELECT * FROM buttons WHERE key = ?`),
+    deleteQuestion: db.prepare(`DELETE FROM buttons WHERE key = ?`),
+    expireQuestions: db.prepare(`DELETE FROM buttons WHERE expires_ms < ?`),
     getState: db.prepare(`SELECT value FROM bot_state WHERE key = ?`),
     setState: db.prepare(`
       INSERT INTO bot_state (key, value) VALUES (?, ?)
@@ -164,16 +164,17 @@ function initDb(dbPath) {
 
     // Save one user action. Each item is a full row to add (no id) or the
     // changed fields of an existing row (with id), or { id, deleted: true }.
+    // `keepOrder: true` changes a row without making it the latest entry.
     // All of it saves, or none. The last item counts as the latest entry.
     change: db.transaction((userId, label, items) => {
-      const rows = items.map((item) => {
+      const rows = items.map(({ keepOrder, ...item }) => {
         const before = item.id == null ? null : { ...q.getSleep.get(item.id) };
         if (item.deleted) {
           q.deleteSleep.run(item.id);
           return { id: item.id, before, after: null };
         }
         const id = item.id ?? Number(newId.run(userId).lastInsertRowid);
-        const after = { bed_zone_flagged: 0, bed_typed: 0, ...before, ...item, id, user_id: userId, touched: Number(q.nextTouch.get().n) };
+        const after = { bed_zone_flagged: 0, bed_typed: 0, ...before, ...item, id, user_id: userId, touched: keepOrder ? before.touched : Number(q.nextTouch.get().n) };
         put(after);
         return { id, before, after };
       });
@@ -213,10 +214,10 @@ function initDb(dbPath) {
       return latest.label;
     }),
 
-    // { id, request, next } or null. See askRating in checkin.js.
-    getWaiting: (userId) => JSON.parse(q.getWaiting.get(userId)?.data_json ?? "null"),
-    setWaiting: (userId, data) => q.setWaiting.run(userId, JSON.stringify(data)),
-    clearWaiting: (userId) => q.clearWaiting.run(userId),
+    // { sleepId, field, older } or null. See askRating in checkin.js.
+    getAsking: (userId) => JSON.parse(q.getAsking.get(userId)?.data_json ?? "null"),
+    setAsking: (userId, data) => q.setAsking.run(userId, JSON.stringify(data)),
+    clearAsking: (userId) => q.clearAsking.run(userId),
 
     addQuestion: (key, askedBy, choices, expiresMs) => q.addQuestion.run(key, askedBy, JSON.stringify(choices), expiresMs),
     getQuestion: (key, nowMs) => {
@@ -228,7 +229,7 @@ function initDb(dbPath) {
 
     // Clears logged sleep for everyone. Time zone settings are kept.
     wipeAll: db.transaction(() => {
-      db.exec(`DELETE FROM sleeps; DELETE FROM changes; DELETE FROM waiting; DELETE FROM questions;`);
+      db.exec(`DELETE FROM sleeps; DELETE FROM changes; DELETE FROM asking; DELETE FROM buttons;`);
     }),
 
     getState: (key) => q.getState.get(key)?.value ?? null,

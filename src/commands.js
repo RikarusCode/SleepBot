@@ -13,6 +13,7 @@ Good Morning: gm, good morning, etc.
 
 Add energy ratings from 1-10:
 \`gn !5\`
+**energy ratings are mandatory**
 
 Add notes or other clarifications:
 \`gn 11:34 pm !6\`
@@ -20,7 +21,8 @@ Add notes or other clarifications:
 \`gn 11pm CST !7 "long day"\`
 \`gn !8 nap "yummy lunch"\`
 
-**only past times will be accepted, please do not enter future times predictively**
+**only past times will be accepted; please do not enter future times predictively**
+**the nap flag is not required to end a nap**
 
 **Other Commands**
 \`!history\` see your past entries and their numbers
@@ -80,11 +82,7 @@ async function handleButton(interaction, db) {
 // ---------- reset, undo, export ----------
 
 function resetLast(db, userId) {
-  const waiting = db.getWaiting(userId);
-  if (waiting) {
-    db.clearWaiting(userId);
-    return `♻️ Took back: \`${clean(waiting.request.label)}\`, which was still waiting for a rating.`;
-  }
+  db.clearAsking(userId);
   const label = db.resetLast(userId);
   return label
     ? `♻️ Took back: \`${clean(label)}\`. Changed your mind? Send \`!undo\`.`

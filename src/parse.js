@@ -93,10 +93,6 @@ function parseMessage(raw) {
   if (greeting && zone && !isZoneWord(words.join(" "))) return null; // "good morning chicago"
 
   if (date && !clock) return error(`Add the time too, like \`${command.kind.toLowerCase()} ${example} dec 20\`.`);
-  if (command.kind === "GM" && nap) {
-    return error("Naps are marked at the start: send `gn nap`, then a normal `gm`.");
-  }
-
   return { kind: command.kind, clock, date, zone, nap, rating, note, userParam };
 }
 
