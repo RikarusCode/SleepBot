@@ -22,6 +22,11 @@ const {
 
 const MAX_SLEEP_MS = 24 * HOUR;
 
+// How a time was given. Stored in bed_typed and wake_typed.
+const LIVE = 0;
+const TYPED = 1;
+const PREDICTED = 2;
+
 const userZone = (db, userId) => db.getZone(userId) || DEFAULT_ZONE;
 const problem = (text) => ({ text: `⚠️ ${text} Nothing was logged.` });
 const bedText = (row) => formatDayTime(row.bed_ms, row.bed_zone);
@@ -45,19 +50,27 @@ function askAmPm(req) {
   };
 }
 
+// "gn 11pm" sent at 10:55 PM: 5 minutes from now, or last night?
+function askWhichDay(req, zone, lastMs) {
+  const next = lastOccurrence(req.clock, zone, req.nowMs + HOUR);
+  const choice = (ms) => {
+    const { year, month, day } = DateTime.fromMillis(ms, { zone });
+    return { label: formatDayTime(ms, zone), request: { ...req, date: { type: "calendar", year, month, day } } };
+  };
+  return { text: `Which **${formatClock(req.clock)}** do you mean?`, choices: [choice(lastMs), choice(next)] };
+}
+
 // The moment a request is about: { ms, typed }, or { reply } if there isn't one.
 // Callers have already dealt with a missing am/pm.
 function resolveMoment(req, zone) {
-  if (!req.clock) return { ms: req.nowMs, typed: 0 };
+  if (!req.clock) return { ms: req.nowMs, typed: LIVE };
   if (req.date) {
     const { ms, problem: why } = resolveDate(req.date, req.clock, zone, req.nowMs);
-    return why ? { reply: problem(why) } : { ms, typed: 1 };
+    return why ? { reply: problem(why) } : { ms, typed: ms > req.nowMs ? PREDICTED : TYPED };
   }
-  if (isAboutToHappen(req.clock, zone, req.nowMs)) {
-    const when = `${formatClock(req.clock)} ${zoneLabel(zone)}`;
-    return { reply: problem(`${when} hasn't happened yet. Just send \`${req.kind.toLowerCase()}\` when it does.`) };
-  }
-  return { ms: lastOccurrence(req.clock, zone, req.nowMs), typed: 1 };
+  const last = lastOccurrence(req.clock, zone, req.nowMs);
+  if (isAboutToHappen(req.clock, zone, req.nowMs)) return { reply: askWhichDay(req, zone, last) };
+  return { ms: last, typed: TYPED };
 }
 
 // "Tue Dec 22, 11:00 PM → Wed Dec 23, 7:30 AM PT, **8h 30m**"
@@ -86,7 +99,9 @@ function describeSaved(row) {
     if (row.evening_rating != null) parts.push(`${row.evening_rating}/10`);
     if (row.evening_note) parts.push(`"${row.evening_note}"`);
   }
-  const tip = row.status === "incomplete" ? `\nFinish it with something like ${finishExample(row)}.` : "";
+  let tip = "";
+  if (row.status === "incomplete") tip = `\nFinish it with something like ${finishExample(row)}.`;
+  else if ((row.wake_typed ?? row.bed_typed) === PREDICTED) tip = "\n🔮 Logged ahead of time. If plans change, send `!reset last` and log it again.";
   return parts.join(" · ") + tip;
 }
 
@@ -95,10 +110,12 @@ function overlapProblem(row) {
 }
 
 function askReplace(req, open, ms, zone) {
+  // Close together, it's a new bedtime for the same night, not a forgotten gm.
+  const forgotGm = ms - open.bed_ms > 4 * HOUR;
   return {
     text:
-      `You still have an unfinished \`gn\` from **${bedText(open)}**. Replace it with **${formatDayTime(ms, zone)}**?\n` +
-      `If you just forgot the \`gm\`, press Cancel, send something like ${finishExample(open)}, then send your \`gn\` again.`,
+      `You still have an unfinished \`gn\` from **${bedText(open)}**. Replace it with **${formatDayTime(ms, zone)}**?` +
+      (forgotGm ? `\nIf you just forgot the \`gm\`, press Cancel, send something like ${finishExample(open)}, then send your \`gn\` again.` : ""),
     choices: [
       { label: "Replace it", danger: true, request: { ...req, replaceId: open.id } },
       { label: "Cancel", quiet: true, text: `Kept your \`gn\` from **${bedText(open)}**. The new one wasn't logged.` },
@@ -115,7 +132,8 @@ const isOlder = (req, ms) => req.nowMs - ms > 24 * HOUR;
 //   older: the night is long past, so the rating is clearly optional
 function askRating(db, req, text, { sleepId, field, older }) {
   const evening = field === "evening_rating";
-  const reminder = evening && db.getSleep(req.userId, sleepId).status === "complete";
+  const row = db.getSleep(req.userId, sleepId);
+  const reminder = evening && row.status === "complete" && row.wake_ms <= req.nowMs;
   let question;
   if (reminder) question = "You didn't rate last night. **How energetic were you yesterday, 1–10?**";
   else if (older) question = `**How energetic ${evening ? "were you that day" : "did you feel when you woke up"}, 1–10?** Optional, skip it if you don't remember.`;
@@ -135,7 +153,7 @@ function askRating(db, req, text, { sleepId, field, older }) {
 function afterRating(db, req, text, { sleepId, field, older }) {
   db.clearAsking(req.userId);
   const row = db.getSleep(req.userId, sleepId);
-  const needsMorning = field === "evening_rating" && row.status === "complete" && row.type === "sleep" && row.morning_rating == null;
+  const needsMorning = field === "evening_rating" && row.status === "complete" && row.type === "sleep" && row.morning_rating == null && row.wake_ms <= req.nowMs;
   return needsMorning && !older ? askRating(db, req, text, { sleepId, field: "morning_rating", older }) : { text };
 }
 
@@ -152,7 +170,7 @@ function handleGN(db, req) {
   if (reply) return reply;
 
   const open = db.openSleep(req.userId);
-  const laterSleep = db.findOverlap(req.userId, ms, req.nowMs + 1);
+  const laterSleep = db.findOverlap(req.userId, ms, Math.max(req.nowMs, ms) + 1);
 
   // With a date you can fill in an old night while a newer one is logged or
   // still open. It waits for its own dated gm and leaves the others alone.
@@ -183,7 +201,8 @@ function handleGN(db, req) {
     lines.push(`Your \`gn\` from ${bedText(open)} won't count, unless you finish it with something like ${finishExample(open)}.`);
   }
   const text = lines.join("\n");
-  if (req.nap || req.rating != null) return { text };
+  // A day that is still far off can't be rated yet.
+  if (req.nap || req.rating != null || ms - req.nowMs > 24 * HOUR) return { text };
   return askRating(db, req, text, { sleepId: saved.id, field: "evening_rating", older: isOlder(req, ms) });
 }
 
@@ -262,11 +281,14 @@ function handleGM(db, req) {
   const text = describeSaved(saved);
   if (saved.type === "nap") return { text };
 
+  // Not awake yet, so the only thing to rate is the day before.
+  const predicted = moment.ms > req.nowMs;
   const older = isOlder(req, moment.ms);
   // One reminder about last night, but never about older nights.
   if (saved.evening_rating == null && !older) {
     return askRating(db, req, text, { sleepId: saved.id, field: "evening_rating", older });
   }
+  if (saved.morning_rating == null && predicted) return { text: `${text}\nWhen you wake up, rate it with something like \`!7\`.` };
   if (saved.morning_rating == null) {
     return askRating(db, req, text, { sleepId: saved.id, field: "morning_rating", older });
   }

@@ -5,7 +5,7 @@ const { DateTime } = require("luxon");
 const TIME = "yyyy-MM-dd HH:mm:ss";
 const round2 = (n) => Math.round(n * 100) / 100;
 const hourOfDay = (t) => t.hour + t.minute / 60 + t.second / 3600;
-const yesNo = (flag) => (flag ? "true" : "false");
+const SOURCES = ["live", "typed", "predicted"];
 
 function toCsvRow(s) {
   const bed = DateTime.fromMillis(s.bed_ms, { zone: s.bed_zone });
@@ -32,8 +32,8 @@ function toCsvRow(s) {
     morning_energy: s.morning_rating,
     evening_note: s.evening_note,
     morning_note: s.morning_note,
-    bed_time_was_typed: yesNo(s.bed_typed),
-    wake_time_was_typed: yesNo(s.wake_typed),
+    bed_time_source: SOURCES[s.bed_typed],
+    wake_time_source: SOURCES[s.wake_typed],
   };
 }
 

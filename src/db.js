@@ -16,7 +16,7 @@ const COLUMNS = [
   "bed_ms",
   "bed_zone",
   "bed_zone_flagged", // 1 if the zone was given on the message itself
-  "bed_typed", // 1 if the time was typed in, 0 if it was the moment of the message
+  "bed_typed", // 0 moment of the message, 1 typed in, 2 typed in ahead of time
   "wake_ms",
   "wake_zone",
   "wake_typed",

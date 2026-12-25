@@ -21,7 +21,7 @@ Add notes or other clarifications:
 \`gn 11pm CST !7 "long day"\`
 \`gn !8 nap "yummy lunch"\`
 
-**only past times will be accepted; please do not enter future times predictively**
+**past times will be defaulted to; for predictive logging, specify "today"/"tomorrow" or the exact date**
 **the nap flag is not required to end a nap**
 
 **Other Commands**
@@ -97,12 +97,16 @@ function undo(db, userId) {
 const clean = (label) => label.replace(/`/g, "'").slice(0, 200);
 
 async function sendExport(user, db) {
-  const sleeps = db.completedSleeps();
+  const all = db.completedSleeps();
+  const sleeps = all.filter((s) => s.wake_ms <= Date.now()); // predictions wait until they've happened
   if (sleeps.length === 0) return "No completed sleep to export yet.";
-  const skipped = db.countIncomplete();
+  const left = [
+    [db.countIncomplete(), "incomplete"],
+    [all.length - sleeps.length, "still in the future"],
+  ].filter(([n]) => n).map(([n, why]) => `${n} ${why}`);
   try {
     await user.send({
-      content: `${sleeps.length} completed sleep${sleeps.length === 1 ? "" : "s"} and naps.${skipped ? ` ${skipped} incomplete left out.` : ""}`,
+      content: `${sleeps.length} completed sleep${sleeps.length === 1 ? "" : "s"} and naps.${left.length ? ` Left out: ${left.join(", ")}.` : ""}`,
       files: [new AttachmentBuilder(Buffer.from(buildCsv(sleeps), "utf8"), { name: "sleep.csv" })],
     });
     return "📩 I sent you the CSV in a DM.";

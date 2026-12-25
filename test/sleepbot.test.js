@@ -87,16 +87,25 @@ test("missing am/pm always asks, whatever time of day it is", () => {
   }
 });
 
-test("typed times mean the last time that happened, never the future", () => {
+test("without a date, typed times mean the last time that happened", () => {
   for (const when of ["2026-01-10T10:00", "2026-01-10T11:30", "2026-01-10T21:59"]) {
     const { db, say } = setup();
     say(when, "gn 11pm");
     assert.equal(db.openSleep("1").bed_ms, at("2026-01-09T23:00"));
   }
   const { db, say } = setup();
-  assert.match(say("2026-01-10T22:55", "gn 11pm").text, /hasn't happened yet/);
-  assert.match(say("2026-01-10T23:59", "gn 12am").text, /hasn't happened yet/);
-  assert.equal(db.openSleep("1"), null);
+  for (const [when, text, labels] of [
+    ["2026-01-10T22:55", "gn 11pm", ["Fri Jan 9, 11:00 PM PT", "Sat Jan 10, 11:00 PM PT"]],
+    ["2026-01-10T23:59", "gn 12am", ["Sat Jan 10, 12:00 AM PT", "Sun Jan 11, 12:00 AM PT"]],
+  ]) {
+    const { db, say, pick } = setup();
+    const ask = say(when, text);
+    assert.deepEqual(ask.choices.map((c) => c.label), labels);
+    assert.equal(db.openSleep("1"), null);
+    pick(ask, labels[1]);
+    assert.equal(db.openSleep("1").bed_zone_flagged, 0);
+    assert.ok(db.openSleep("1").bed_ms > at(when));
+  }
 });
 
 test("a full night, and gm (11:30am) is not 30 minutes", () => {
@@ -112,7 +121,7 @@ test("a full night, and gm (11:30am) is not 30 minutes", () => {
   assert.equal(r.wake_date, "2026-01-10");
   assert.equal(r.wake_weekday, "Saturday");
   assert.deepEqual([r.evening_energy, r.morning_energy], ["6", "8"]);
-  assert.deepEqual([r.bed_time_was_typed, r.wake_time_was_typed], ["false", "true"]);
+  assert.deepEqual([r.bed_time_source, r.wake_time_source], ["live", "typed"]);
 });
 
 test("gm refuses instead of guessing", () => {
@@ -179,8 +188,15 @@ test("dates are read many ways", () => {
   assert.equal(day("a week ago"), "2026-12-17 07:00");
   assert.equal(day("the 31st"), "2026-10-31 07:00");
   assert.equal(day("dec 31 2025"), "2025-12-31 07:00");
-  assert.match(day("dec 25"), /hasn't happened/);
-  assert.match(day("today", "11pm"), /hasn't happened/);
+  // Up to 48 hours ahead
+  for (const text of ["dec 25", "12/25", "the 25th", "tomorrow", "tmrw"]) assert.equal(day(text), "2026-12-25 07:00", text);
+  assert.equal(day("today", "11pm"), "2026-12-24 23:00");
+  assert.equal(day("tonight", "11pm"), "2026-12-24 23:00");
+  assert.equal(day("tonight", "1am"), "2026-12-25 01:00");
+  assert.equal(day("tomorrow", "11:59pm"), "2026-12-25 23:59");
+  assert.match(day("dec 27"), /more than 2 days away/);
+  assert.match(day("jan 1"), /Jan 1 2027.*more than 2 days away/);
+  assert.equal(day("friday"), "2026-12-18 07:00"); // weekdays are always the last one
   // Either order of time and date, including 24-hour times.
   assert.deepEqual(parseMessage("gn dec 20 21:15").clock, { hour: 21, minute: 15 });
   assert.deepEqual(parseMessage("gn 20 dec 21:15"), parseMessage("gn 21:15 dec 20"));
@@ -407,6 +423,35 @@ test("older nights offer ratings but never remind", () => {
   assert.match(send("2026-12-24T12:03", "gm 7am").text, /didn't rate last night/);
 });
 
+test("sleep can be logged ahead of time", () => {
+  const { db, send, rows, pick } = setup();
+  const gn = send("2026-12-24T20:00", "gn 11pm today");
+  assert.match(gn.text, /Thu Dec 24, 11:00 PM PT.*ahead of time.*today, 1/s);
+  assert.match(send("2026-12-24T20:01", "gm").text, /before your `gn`/);
+  const gm = send("2026-12-24T20:02", "gm 7am tomorrow");
+  assert.match(gm.text, /→ Fri Dec 25, 7:00 AM PT, \*\*8h\*\*.*energetic were you today/s);
+  assert.equal(pick(gm, "6").choices, undefined); // no question about a morning that hasn't come
+  assert.match(send("2026-12-25T07:30", "!8").text, /`gm`/);
+  assert.deepEqual(rows().map((r) => [r.duration_minutes, r.evening_energy, r.morning_energy, r.bed_time_source, r.wake_time_source]),
+    [["480", "6", "8", "predicted", "predicted"]]);
+  assert.match(send("2026-12-24T23:30", "gn").text, /overlaps/);
+
+  // Going to bed now with a planned wake-up.
+  send("2026-12-25T23:00", "gn !5");
+  assert.match(send("2026-12-25T23:00", "gm 7am tomorrow").text, /When you wake up/);
+
+  // Going to bed later than planned asks to replace the plan.
+  send("2026-12-26T20:00", "gn 11pm tonight !5");
+  const later = send("2026-12-26T23:40", "gn !5");
+  assert.match(later.text, /Replace it with/);
+  assert.doesNotMatch(later.text, /forgot/);
+  pick(later, "Replace it");
+  assert.equal(db.openSleep("1").bed_ms, at("2026-12-26T23:40"));
+
+  // Too far off to rate.
+  assert.equal(setup().send("2026-12-24T12:00", "gn 11pm tomorrow").choices, undefined);
+});
+
 test("rating an old entry by button doesn't change which one is latest", () => {
   const { db, send, pick } = setup();
   const old = send("2026-01-09T23:00", "gn");
@@ -485,7 +530,10 @@ test("text commands and admin targeting", async () => {
   await chat(db, "1", "gm 2am 3 days ago !5");
   assert.match((await chat(db, "1", "!history"))[0].content, /1h/);
   assert.match((await chat(db, "1", "!delete 999"))[0].content, /no entry/);
+  await chat(db, "5", "gn !5");
+  await chat(db, "5", `gm ${DateTime.now().setZone(PT).plus({ hours: 3 }).toFormat("h:mma yyyy-MM-dd")}`);
   const [dm, note] = await chat(db, "1", "!export");
+  assert.match(dm.content, /^1 completed.*1 still in the future/);
   assert.equal(dm.files[0].name, "sleep.csv");
   assert.match(note.content, /DM/);
   await chat(db, "99", "!reset all");

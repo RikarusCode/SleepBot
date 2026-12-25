@@ -36,7 +36,7 @@ Everything also works as a slash command: `/gn`, `/gm`, `/rate`, `/history`, `/d
 The bot never guesses, and it always replies with exactly what it saved.
 
 1. **Times need am or pm**, unless they are clearly 24-hour (`21:15`, `0:30`). If it's missing, the bot asks with two buttons.
-2. **Without a date, a time means the last time it was that time.** It is never in the future. If it's coming up within an hour, the bot tells you to wait.
+2. **Without a date, a time means the last time it was that time.** If it's also coming up within an hour, the bot asks which day you mean.
 3. **Everything saves right away, rated or not.** For nights, the bot then asks for an energy rating with buttons from 1 to 10. If `gn` wasn't rated, the next `gm` asks about it once more. For anything over 24 hours ago, ratings are optional and there are no reminders.
 4. **Only one `gn` can be open.** A second one asks before replacing it.
 5. **A rating on its own answers the bot's last question,** or else goes to your latest `gn` or `gm`.
@@ -51,7 +51,8 @@ A `gn` that never got a `gm` is left out of stats and the CSV until you finish i
 These all work: `dec 20`, `20th of December`, `12/20`, `12/20/2026`, `2026-12-20`, `the 20th`, `monday`, `last monday`, `yesterday`, `last night`, `3 days ago`, `a week ago`.
 
 - A date needs a time with it, and means the calendar day of that time: `gn 1am dec 21` is early on the 21st.
-- Numeric dates are month first. Without a year, it's the nearest such date. Future dates are refused.
+- Numeric dates are month first. Without a year, it's the nearest such date.
+- To log ahead of time, use `today`, `tonight`, `tomorrow` or an exact date, up to 48 hours ahead: `gn 11pm today`, then `gm 7am tomorrow`. Weekday names always mean the last one.
 - `gm` with a date finishes your latest unfinished `gn` from the 24 hours before it.
 - To fill in several days, send a `gn` and a `gm` for each. This doesn't affect a `gn` that's open now.
 - `8/10` could be a rating or a date, so the bot asks you to write `!8` or `aug 10`.
@@ -68,7 +69,7 @@ Naps add to that day's total sleep. They don't count as the longest or shortest 
 
 ## The CSV
 
-One row per completed sleep or nap, oldest first. Empty cells mean no data.
+One row per completed sleep or nap, oldest first. Empty cells mean no data. Sleep logged ahead of time appears once its wake time has passed.
 
 | Column | Meaning |
 |---|---|
@@ -84,7 +85,7 @@ One row per completed sleep or nap, oldest first. Empty cells mean no data.
 | `wake_hour` | Local wake time as a number: 7:30 AM is `7.5` |
 | `evening_energy`, `morning_energy` | Ratings from 1 to 10. Empty if not given |
 | `evening_note`, `morning_note` | Notes from `gn` and `gm` |
-| `bed_time_was_typed`, `wake_time_was_typed` | `true` if entered from memory, `false` if it was the moment of the message |
+| `bed_time_source`, `wake_time_source` | `live` if it was the moment of the message, `typed` if entered afterwards, `predicted` if entered ahead of time |
 
 ```python
 import pandas as pd

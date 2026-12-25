@@ -3,11 +3,14 @@
 //
 //   dec 20 · december 20th · 20th of dec · dec 20 2026 · 12/20 · 12/20/26
 //   2026-12-20 · the 20th · today · yesterday · last night · monday
-//   last monday · 3 days ago · a week ago
+//   last monday · 3 days ago · a week ago · tonight · tomorrow
 //
-// Numeric dates are month first. A date without a year is the nearest one, and
-// anything in the future is refused.
+// Numeric dates are month first. A date without a year is the nearest one.
+// Today, tomorrow and exact dates can be up to 48 hours ahead. Weekdays always
+// mean the last one.
 const { DateTime } = require("luxon");
+
+const MAX_AHEAD_MS = 48 * 60 * 60 * 1000;
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -38,7 +41,9 @@ const PATTERNS = [
   [`${START}day before yesterday${END}`, () => ({ type: "ago", days: 2 })],
   [`${START}last night${END}`, () => ({ type: "lastNight" })],
   [`${START}yesterday${END}`, () => ({ type: "ago", days: 1 })],
-  [`${START}(?:today|tonight|this morning)${END}`, () => ({ type: "ago", days: 0 })],
+  [`${START}(?:tomorrow|tmrw?|tmw)${END}`, () => ({ type: "ago", days: -1 })],
+  [`${START}tonight${END}`, () => ({ type: "tonight" })],
+  [`${START}(?:today|this morning)${END}`, () => ({ type: "ago", days: 0 })],
   [
     `${START}(\\d{1,3}|${Object.keys(COUNTS).join("|")})\\s+(day|week)s?\\s+ago${END}`,
     (m) => ({ type: "ago", days: (COUNTS[m[1].toLowerCase()] ?? Number(m[1])) * (m[2].toLowerCase() === "week" ? 7 : 1) }),
@@ -92,20 +97,26 @@ function resolveDate(date, clock, zone, nowMs) {
     when = now.minus({ days: date.days }).set(time);
   } else if (date.type === "lastNight") {
     when = (clock.hour >= 12 ? now.minus({ days: 1 }) : now).set(time);
+  } else if (date.type === "tonight") {
+    // "1am tonight" said in the evening is after midnight.
+    when = (clock.hour < 12 && now.hour >= 12 ? now.plus({ days: 1 }) : now).set(time);
   } else if (date.type === "weekday") {
     let back = (now.weekday - date.weekday + 7) % 7;
     if (back === 0 && (date.last || now.set(time) > now)) back = 7;
     when = now.minus({ days: back }).set(time);
   } else {
-    // The most recent month that has this day and has already reached it.
-    for (let back = 0; back < 4 && !when; back++) {
+    // The next 48 hours if it falls there, or else the last time it was that day.
+    for (let back = -1; back < 4 && !when; back++) {
       const m = now.startOf("month").minus({ months: back });
-      const t = m.set({ day: Math.min(date.day, m.daysInMonth), ...time });
-      if (date.day <= m.daysInMonth && t <= now) when = t;
+      if (date.day > m.daysInMonth) continue;
+      const t = m.set({ day: date.day, ...time });
+      if (t - now <= MAX_AHEAD_MS) when = t;
     }
   }
 
-  if (when > now) return { problem: `${when.toFormat("ccc LLL d, h:mm a")} hasn't happened yet.` };
+  if (when - now > MAX_AHEAD_MS) {
+    return { problem: `${when.toFormat("ccc LLL d yyyy, h:mm a")} is more than 2 days away.` };
+  }
   return { ms: when.toMillis() };
 }
 
