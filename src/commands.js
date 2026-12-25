@@ -9,20 +9,34 @@ const { HOUR } = require("./time");
 
 const HELP = `**SleepBot** 💤
 \`gn\` going to bed · \`gm\` waking up
-\`gn 11pm\` / \`gm 7:30am\` if you forgot. Always include am or pm. It means the last time it was that time.
-\`slept 11pm - 7am\` logs a whole night at once
-\`gn nap\` starts a nap (end it with \`gm\`)
 
-**Extras**, in any order: \`gn 11pm ET !7 "long day"\`
-\`!1\`–\`!10\` energy · \`"quotes"\` note · \`ET\` time zone, just for this sleep
-\`!7\` on its own rates your latest \`gn\` or \`gm\`
+**Forgot to send it?** Add the time, with am or pm:
+\`gn 11pm\` · \`gm 7:30am\`
 
-\`!tz CT\` set your time zone (everyone starts on PT)
-\`!reset last\` remove your latest entry · \`!undo\` bring it back
-\`!export\` get the CSV in a DM`;
+**From another day?** Add the date too:
+\`gn 11pm dec 20\` · \`gm 7am dec 21\` · \`gm 7am yesterday\`
 
-// ---------- am/pm buttons ----------
+**Optional extras**, in any order: \`gn 11pm ET !7 "long day"\`
+\`nap\` it's a nap (end it with a normal \`gm\`)
+\`!7\` energy from 1 to 10
+\`"long day"\` a note
+\`ET\` time zone for this sleep only
 
+**After you log**
+\`!7\` rate your latest \`gn\` or \`gm\`
+\`!history\` see your past entries and their numbers
+\`!delete 12\` delete entry 12
+\`!reset last\` take back the last thing you did
+\`!undo\` reverse a delete or reset
+
+**Settings and data**
+\`!tz central\` set your time zone (everyone starts on Pacific)
+\`!export\` get everyone's data as a CSV in a DM`;
+
+// ---------- buttons ----------
+
+// Kept for a day, so a "Replace it?" missed at night still works in the morning.
+const QUESTION_LIFETIME = 24 * HOUR;
 const questions = new Map(); // key -> { askedBy, choices, expiresAt }
 
 // Turns a reply from checkin.js into something Discord can send.
@@ -32,17 +46,17 @@ function toPayload(reply, askedBy) {
   const now = Date.now();
   for (const [key, q] of questions) if (q.expiresAt < now) questions.delete(key);
   const key = randomUUID();
-  questions.set(key, { askedBy, choices: reply.choices, expiresAt: now + HOUR });
+  questions.set(key, { askedBy, choices: reply.choices, expiresAt: now + QUESTION_LIFETIME });
 
   const buttons = reply.choices.map((choice, i) =>
-    new ButtonBuilder().setCustomId(`ampm:${key}:${i}`).setLabel(choice.label).setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`ask:${key}:${i}`).setLabel(choice.label).setStyle(choice.danger ? ButtonStyle.Danger : choice.text ? ButtonStyle.Secondary : ButtonStyle.Primary),
   );
   return { content: reply.text, components: [new ActionRowBuilder().addComponents(buttons)] };
 }
 
 async function handleButton(interaction, db) {
   const [type, key, index] = interaction.customId.split(":");
-  if (type !== "ampm") return;
+  if (type !== "ask") return;
 
   const question = questions.get(key);
   if (!question || question.expiresAt < Date.now()) {
@@ -54,7 +68,8 @@ async function handleButton(interaction, db) {
     return;
   }
   questions.delete(key);
-  const reply = handleRequest(db, question.choices[Number(index)].request);
+  const choice = question.choices[Number(index)];
+  const reply = choice.request ? handleRequest(db, choice.request) : { text: choice.text };
   await interaction.update(toPayload(reply, question.askedBy));
 }
 
@@ -63,13 +78,13 @@ async function handleButton(interaction, db) {
 function resetLast(db, userId) {
   const label = db.resetLast(userId);
   return label
-    ? `♻️ Removed: \`${clean(label)}\`. Changed your mind? Send \`!undo\`.`
+    ? `♻️ Took back: \`${clean(label)}\`. Changed your mind? Send \`!undo\`.`
     : "There's nothing to reset.";
 }
 
-function undoReset(db, userId) {
-  const label = db.undoReset(userId);
-  return label ? `✅ Brought back: \`${clean(label)}\`` : "There's no reset to undo.";
+function undo(db, userId) {
+  const label = db.undo(userId);
+  return label ? `✅ Reversed: \`${clean(label)}\`. Send \`!history\` to check.` : "There's no delete or reset to undo.";
 }
 
 const clean = (label) => label.replace(/`/g, "'").slice(0, 200);
@@ -112,4 +127,4 @@ async function resolveTarget(userParam, requester, guild, client, adminUserId) {
   }
 }
 
-module.exports = { HELP, toPayload, handleButton, resetLast, undoReset, sendExport, resolveTarget };
+module.exports = { HELP, toPayload, handleButton, resetLast, undo, sendExport, resolveTarget };

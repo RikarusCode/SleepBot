@@ -15,25 +15,46 @@ const ZONES = [
   { label: "ET", name: "Eastern", zone: "America/New_York", aliases: ["est", "edt"] },
   { label: "AKT", name: "Alaska", zone: "America/Anchorage", aliases: ["akst", "akdt"] },
   { label: "HT", name: "Hawaii", zone: "Pacific/Honolulu", aliases: ["hst"] },
-  { label: "UTC", name: "UTC", zone: "UTC", aliases: [] },
+  { label: "UTC", name: "UTC", zone: "UTC", aliases: ["gmt"] },
 ];
 
 const ZONE_BY_WORD = new Map();
+// Big cities from the official list: "tokyo", "new york", "chicago".
+for (const zone of Intl.supportedValuesOf("timeZone")) {
+  ZONE_BY_WORD.set(zone.split("/").pop().replace(/_/g, " ").toLowerCase(), zone);
+}
 for (const z of ZONES) {
-  for (const word of [z.label, z.name, z.zone, ...z.aliases]) ZONE_BY_WORD.set(word.toLowerCase(), z.zone);
+  for (const word of [z.label, z.name, ...z.aliases]) ZONE_BY_WORD.set(word.toLowerCase(), z.zone);
 }
 
-// Returns an IANA zone ("America/Chicago"), or null if we don't recognise it.
+const simplify = (text) =>
+  text
+    .toLowerCase()
+    .replace(/\./g, "")
+    .replace(/[_-]/g, " ")
+    .replace(/\b(?:time ?zone|time|zone|standard|daylight|us|usa)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+// Accepts "CT", "c.s.t.", "central", "Central Standard Time", "US Central",
+// "Chicago", "America/Chicago". Returns an IANA zone, or null if unknown.
 function resolveZone(text) {
-  const word = String(text || "").trim().toLowerCase();
-  if (ZONE_BY_WORD.has(word)) return ZONE_BY_WORD.get(word);
-  if (!word.includes("/")) return null;
-  try {
-    // Also fixes capitalisation, so the CSV never has two spellings of a zone.
-    return new Intl.DateTimeFormat("en-US", { timeZone: word }).resolvedOptions().timeZone;
-  } catch {
-    return null;
+  const raw = String(text || "").trim();
+  if (raw.includes("/")) {
+    try {
+      // Also fixes capitalisation, so the CSV never has two spellings of a zone.
+      return new Intl.DateTimeFormat("en-US", { timeZone: raw.replace(/\s+/g, "_") }).resolvedOptions().timeZone;
+    } catch {
+      return null;
+    }
   }
+  return ZONE_BY_WORD.get(simplify(raw)) || null;
+}
+
+// True for "CT" or "central", false for a city like "Chicago".
+function isZoneWord(text) {
+  const word = simplify(text);
+  return ZONES.some((z) => [z.label, z.name, ...z.aliases].some((w) => w.toLowerCase() === word));
 }
 
 function zoneLabel(zone) {
@@ -127,6 +148,7 @@ module.exports = {
   DEFAULT_ZONE,
   HOUR,
   resolveZone,
+  isZoneWord,
   zoneLabel,
   suggestZones,
   parseClock,

@@ -3,8 +3,9 @@ const assert = require("node:assert/strict");
 const { DateTime } = require("luxon");
 const { initDb } = require("../src/db");
 const { parseMessage } = require("../src/parse");
-const { handleRequest, handleZone } = require("../src/checkin");
+const { handleRequest, handleZone, handleHistory, handleDelete } = require("../src/checkin");
 const { parseClock, resolveZone, suggestZones } = require("../src/time");
+const { resolveDate } = require("../src/dates");
 const { buildCsv } = require("../src/export");
 const { buildWeeklySummary } = require("../src/summary");
 const { buildSlashCommands, handleInteraction } = require("../src/slash");
@@ -26,7 +27,13 @@ function setup() {
     const [head, ...lines] = buildCsv(db.completedSleeps()).trim().split("\n");
     return lines.map((l) => Object.fromEntries(l.split(",").map((v, i) => [head.split(",")[i], v])));
   };
-  return { db, say, rows };
+  // Logs a finished night: night("2026-01-09T23:00", "2026-01-10T07:00")
+  const night = (bed, wake, userId) => { say(bed, "gn", userId); say(wake, "gm", userId); };
+  const pick = (reply, label) => {
+    const c = reply.choices.find((x) => x.label === label);
+    return c.request ? handleRequest(db, c.request) : { text: c.text };
+  };
+  return { db, say, rows, night, pick };
 }
 
 test("clock times are clear, ambiguous, or rejected", () => {
@@ -40,7 +47,7 @@ test("clock times are clear, ambiguous, or rejected", () => {
 });
 
 test("extras work in any order, with or without parentheses", () => {
-  const want = { kind: "GN", nap: true, rating: 7, note: "long day", zone: "America/New_York", clock: { hour: 23, minute: 0 }, userParam: null };
+  const want = { kind: "GN", nap: true, rating: 7, note: "long day", zone: "America/New_York", clock: { hour: 23, minute: 0 }, date: null, userParam: null };
   for (const text of [
     'gn nap (11pm ET) !7 "long day"',
     "gn !7 “long day” 11 PM est nap",
@@ -49,16 +56,14 @@ test("extras work in any order, with or without parentheses", () => {
   ]) assert.deepEqual(parseMessage(text), want, text);
   assert.equal(parseMessage("gn <@123> !7 (11pm)").userParam, "<@123>");
   assert.equal(parseMessage("gn user:bob 11pm").userParam, "bob");
-  assert.equal(parseMessage("slept 11pm–7am").kind, "SLEPT");
-  assert.equal(parseMessage("slept from-ish").kind, "ERROR");
 });
 
 test("chat is ignored, but a garbled command is never silently dropped", () => {
-  for (const text of ["hello", "good morning everyone", "nightmare", "gnome", "!5 is a lot", "night owls unite", "slept badly".replace("slept", "sleep")]) {
+  for (const text of ["hello", "good morning everyone", "nightmare", "gnome", "!5 is a lot", "night owls unite", "slept 11pm - 7am", "good morning everyone, happy monday", "good morning chicago"]) {
     assert.equal(parseMessage(text), null, text);
   }
   for (const text of ["gn", "gn!!", "gn 🌙", "goodnight <:zzz:123>", "GM ☀️"]) assert.ok(["GN", "GM"].includes(parseMessage(text)?.kind), text);
-  for (const text of ["gn banana", "gn !11", "gn !0", "gm nap", "gn 11pm 7am", "gn 25:00", "slept 11 - 7", "slept 11pm", "gn 11pm IST", "good night 11pm banana"]) {
+  for (const text of ["gn banana", "gn !11", "gn !0", "gm nap", "gn 11pm 7am", "gn 25:00", "gn 11pm - 7am", "gn 11pm IST", "gn dec 20", "gn 11pm feb 30", "gn 11pm 20/12", "gn 11pm 8 dec 20", "gn 11pm dec 20 dec 21", "gn 11pm 8/10", "good night 11pm banana"]) {
     assert.equal(parseMessage(text)?.kind, "ERROR", text);
   }
 });
@@ -91,7 +96,7 @@ test("typed times mean the last time that happened, never the future", () => {
 test("a full night, and gm (11:30am) is not 30 minutes", () => {
   const { say, rows } = setup();
   say("2026-01-09T23:00", "gn !6");
-  assert.match(say("2026-01-10T12:00", "gm 11:30am !8").text, /11:00 PM → 11:30 AM PT, \*\*12h 30m\*\*/);
+  assert.match(say("2026-01-10T12:00", "gm 11:30am !8").text, /Fri Jan 9, 11:00 PM → Sat Jan 10, 11:30 AM PT, \*\*12h 30m\*\*/);
   const [r] = rows();
   assert.equal(r.duration_minutes, "750");
   assert.equal(r.bed_time_local, "2026-01-09 23:00:00");
@@ -106,29 +111,138 @@ test("a full night, and gm (11:30am) is not 30 minutes", () => {
 
 test("gm refuses instead of guessing", () => {
   const { db, say } = setup();
-  assert.match(say("2026-01-10T07:00", "gm").text, /don't have a `gn`/);
+  assert.match(say("2026-01-10T07:00", "gm").text, /don't have an open `gn`/);
   say("2026-01-10T01:00", "gn");
   assert.match(say("2026-01-10T07:00", "gm 12:30am").text, /before your `gn`/);
   assert.match(say("2026-01-11T09:00", "gm").text, /over 24 hours/);
   assert.equal(db.openSleep("1").bed_ms, at("2026-01-10T01:00"));
 });
 
-test("a second gn replaces an unfinished one right away", () => {
-  const { db, say, rows } = setup();
+test("a second gn asks before replacing", () => {
+  const { db, say, rows, pick } = setup();
   say("2026-01-09T23:00", "gn");
-  assert.match(say("2026-01-10T23:30", "gn").text, /marked incomplete/);
-  say("2026-01-11T07:30", "gm");
-  assert.equal(rows().length, 1);
+  const ask = say("2026-01-10T23:30", "gn");
+  assert.match(ask.text, /Fri Jan 9, 11:00 PM PT.*gm 7am jan 10/s);
+  assert.equal(db.openSleep("1").bed_ms, at("2026-01-09T23:00"));
+
+  // Cancel, finish the old night, then gn again.
+  assert.match(pick(ask, "Cancel").text, /Kept/);
+  say("2026-01-10T23:31", "gm 7am jan 10");
+  assert.match(say("2026-01-10T23:32", "gn").text, /In bed/);
   assert.equal(rows()[0].duration_minutes, "480");
+
+  // Replace, even if the button is pressed the next morning.
+  const again = say("2026-01-11T00:30", "gn");
+  pick(again, "Replace it");
+  assert.equal(db.openSleep("1").bed_ms, at("2026-01-11T00:30"));
+  assert.match(pick(again, "Replace it").text, /Replace it with/); // a stale button asks again
+  say("2026-01-11T07:30", "gm");
+  assert.equal(rows()[1].duration_minutes, "420");
   assert.equal(db.countIncomplete(), 1);
 });
 
 test("overlapping sleep is refused", () => {
-  const { say, rows } = setup();
-  say("2026-01-10T09:00", "slept 11pm - 7am");
-  assert.match(say("2026-01-10T09:05", "slept 10pm - 6am").text, /overlaps/);
-  assert.match(say("2026-01-10T09:05", "gn 3am").text, /overlaps/);
+  const { say, rows, night } = setup();
+  night("2026-01-09T23:00", "2026-01-10T07:00");
+  assert.match(say("2026-01-10T09:05", "gn 3am").text, /overlaps `#1`/);
+  assert.match(say("2026-01-10T09:05", "gn 3am jan 10").text, /overlaps/);
+  say("2026-01-10T09:05", "gn 10pm jan 9");
+  assert.match(say("2026-01-10T09:06", "gm 6am jan 10").text, /overlaps/);
   assert.equal(rows().length, 1);
+});
+
+test("dates are read many ways", () => {
+  const now = at("2026-12-24T15:00"); // a Thursday
+  const day = (text, clock = "7am") => {
+    const { date, clock: c } = parseMessage(`gm ${clock} ${text}`);
+    const r = resolveDate(date, c, PT, now);
+    return r.problem || DateTime.fromMillis(r.ms, { zone: PT }).toFormat("yyyy-MM-dd HH:mm");
+  };
+  for (const text of ["dec 20", "Dec. 20th", "december 20, 2026", "20 dec", "20th of December", "on the 20th", "12/20", "12/20/26", "12/20/2026",
+    "12-20-2026", "2026-12-20", "2026/12/20", "sunday", "last sun", "4 days ago", "four days ago", "(dec 20)"]) {
+    assert.equal(day(text), "2026-12-20 07:00", text);
+  }
+  assert.equal(day("today"), "2026-12-24 07:00");
+  assert.equal(day("thursday"), "2026-12-24 07:00");
+  assert.equal(day("last thursday"), "2026-12-17 07:00");
+  assert.equal(day("thu", "11pm"), "2026-12-17 23:00");
+  assert.equal(day("yesterday"), "2026-12-23 07:00");
+  assert.equal(day("day before yesterday"), "2026-12-22 07:00");
+  assert.equal(day("last night", "11pm"), "2026-12-23 23:00");
+  assert.equal(day("last night", "1am"), "2026-12-24 01:00");
+  assert.equal(day("a week ago"), "2026-12-17 07:00");
+  assert.equal(day("the 31st"), "2026-10-31 07:00");
+  assert.equal(day("dec 31 2025"), "2025-12-31 07:00");
+  assert.match(day("dec 25"), /hasn't happened/);
+  assert.match(day("today", "11pm"), /hasn't happened/);
+  // Either order of time and date, including 24-hour times.
+  assert.deepEqual(parseMessage("gn dec 20 21:15").clock, { hour: 21, minute: 15 });
+  assert.deepEqual(parseMessage("gn 20 dec 21:15"), parseMessage("gn 21:15 dec 20"));
+  assert.deepEqual(parseMessage("gn dec 20 at 11pm"), parseMessage("gn 11 pm on dec 20"));
+  // In January, December means last month.
+  const r = resolveDate(parseMessage("gn 11pm dec 30").date, { hour: 23, minute: 0 }, PT, at("2027-01-03T12:00"));
+  assert.equal(r.ms, at("2026-12-30T23:00"));
+});
+
+test("several old days can be filled in without touching tonight", () => {
+  const { db, say, rows } = setup();
+  say("2026-12-24T01:00", "gn");
+  assert.match(say("2026-12-24T12:00", "gn 11pm dec 20 ET").text, /gm 7am dec 21/);
+  say("2026-12-24T12:01", "!4");
+  assert.match(say("2026-12-24T12:02", "gm 7am dec 21 !9").text, /7:00 AM ET, \*\*8h\*\*/);
+  say("2026-12-24T12:03", "gn 1am dec 22");
+  say("2026-12-24T12:04", "gm 9am dec 22");
+  say("2026-12-24T12:05", "gn 11pm dec 22");
+  say("2026-12-24T12:06", "gm 7am dec 23");
+  say("2026-12-24T12:07", "!3");
+  assert.equal(db.openSleep("1").bed_ms, at("2026-12-24T01:00"));
+  say("2026-12-24T12:08", "gm 9am");
+  assert.deepEqual(rows().map((r) => [r.wake_date, r.duration_minutes, r.evening_energy, r.morning_energy]), [
+    ["2026-12-21", "480", "4", "9"], ["2026-12-22", "480", "", ""], ["2026-12-23", "480", "", "3"], ["2026-12-24", "480", "", ""],
+  ]);
+  assert.match(say("2026-12-24T12:09", "gm 7am dec 10").text, /no unfinished `gn`/);
+});
+
+test("a missing am/pm is still asked for when there's a date", () => {
+  const { db, say, pick } = setup();
+  pick(say("2026-12-24T12:00", "gn 8:54 yesterday"), "8:54 PM");
+  assert.equal(db.openSleep("1").bed_ms, at("2026-12-23T20:54"));
+});
+
+test("history lists entries, delete removes one, undo restores it", () => {
+  const { db, say, night } = setup();
+  const list = (count) => handleHistory(db, { userId: "1", username: "user1", nowMs: at("2026-01-12T12:00"), count }).text;
+  const del = (id, userId = "1") => handleDelete(db, { userId, nowMs: at("2026-01-12T12:00"), label: `!delete ${id}`, id }).text;
+  assert.match(list(), /No entries/);
+  night("2026-01-09T23:00", "2026-01-10T07:00");
+  say("2026-01-11T23:00", 'gn "hi" !6');
+  assert.match(list(), /2 of 2.*#2` Sun Jan 11, 11:00 PM PT → no `gm` yet · evening 6\/10 · "hi"\n`#1` Fri Jan 9.*8h/s);
+  assert.match(list("99"), /1 to 20/);
+  assert.match(list("x"), /1 to 20/);
+
+  const before = list();
+  assert.match(del("1", "2"), /no entry/);
+  assert.match(del("banana"), /Which entry/);
+  assert.match(del("#1"), /Deleted `#1` Fri Jan 9/);
+  assert.match(list(), /1 of 1/);
+  assert.equal(db.undo("1"), "!delete #1");
+  assert.equal(list(), before);
+  assert.equal(db.undo("1"), null);
+  // Deleting can also be stepped through with reset and undo.
+  del("2");
+  const after = list();
+  db.resetLast("1");
+  assert.equal(list(), before);
+  db.undo("1");
+  assert.equal(list(), after);
+
+  for (let d = 1; d <= 25; d++) {
+    const m = String(d).padStart(2, "0");
+    say(`2025-0${3}-${m}T01:00`, `gn America/Argentina/ComodRivadavia !10 "${"x".repeat(90)}"`);
+    say(`2025-0${3}-${m}T09:00`, `gm !10 "${"y".repeat(90)}"`);
+  }
+  assert.ok(list("20").length < 2000);
+  assert.match(list("20"), / · 2025 · /);
 });
 
 test("a lone rating goes to the latest gn or gm", () => {
@@ -143,12 +257,13 @@ test("a lone rating goes to the latest gn or gm", () => {
 });
 
 test("reset and undo step back and forward exactly", () => {
-  const { db, say } = setup();
+  const { db, say, pick } = setup();
   const states = [JSON.stringify(db.latestSleep("1"))];
-  for (const [when, text] of [
-    ["2026-01-08T23:00", "gn"], ["2026-01-09T23:00", 'gn "x"'], ["2026-01-09T23:01", "!4"], ["2026-01-10T07:00", "gm !3"], ["2026-01-10T07:01", "!9"],
+  for (const [when, text, button] of [
+    ["2026-01-08T23:00", "gn"], ["2026-01-09T23:00", 'gn "x"', "Replace it"], ["2026-01-09T23:01", "!4"], ["2026-01-10T07:00", "gm !3"], ["2026-01-10T07:01", "!9"],
   ]) {
-    say(when, text);
+    const reply = say(when, text);
+    if (button) pick(reply, button);
     states.push(JSON.stringify([db.latestSleep("1"), db.countIncomplete()]));
   }
   const now = () => JSON.stringify([db.latestSleep("1"), db.countIncomplete()]);
@@ -156,11 +271,11 @@ test("reset and undo step back and forward exactly", () => {
   assert.equal(db.resetLast("1"), "gn");
   assert.equal(db.latestSleep("1"), null);
   assert.equal(db.resetLast("1"), null);
-  for (let i = 1; i <= 5; i++) { db.undoReset("1"); assert.equal(now(), states[i]); }
-  assert.equal(db.undoReset("1"), null);
+  for (let i = 1; i <= 5; i++) { db.undo("1"); assert.equal(now(), states[i]); }
+  assert.equal(db.undo("1"), null);
   db.resetLast("1");
   say("2026-01-10T08:00", "!2");
-  assert.equal(db.undoReset("1"), null);
+  assert.equal(db.undo("1"), null);
 });
 
 test("every row has a zone: Pacific by default, own default, or flagged once", () => {
@@ -183,6 +298,12 @@ test("every row has a zone: Pacific by default, own default, or flagged once", (
     ["America/Chicago", "America/New_York", "22:30", "07:00"],
   ]);
   assert.equal(r[3].duration_minutes, "450");
+  for (const text of ["CT", "cst", "C.D.T.", "central", "Central Time", "central standard time", "US Central", "us/central", "Chicago", "America/Chicago"]) {
+    assert.equal(resolveZone(text), "America/Chicago", text);
+    assert.equal(parseMessage(`gn 11pm ${text} !5`).zone, "America/Chicago", text);
+  }
+  assert.equal(resolveZone("new york time"), "America/New_York");
+  assert.equal(resolveZone("us"), null);
   assert.match(handleZone(db, "1", "blah").text, /don't know/);
   assert.equal(resolveZone("europe/london"), "Europe/London");
   assert.equal(suggestZones("tokyo")[0].value, "Asia/Tokyo");
@@ -190,15 +311,15 @@ test("every row has a zone: Pacific by default, own default, or flagged once", (
 });
 
 test("daylight saving nights use real elapsed time", () => {
-  const { say, rows } = setup();
-  say("2026-03-08T09:00", "slept 11pm - 7am");
-  say("2026-11-01T09:00", "slept 11pm - 7am");
+  const { rows, night } = setup();
+  night("2026-03-07T23:00", "2026-03-08T07:00");
+  night("2026-10-31T23:00", "2026-11-01T07:00");
   assert.deepEqual(rows().map((r) => r.duration_minutes), ["420", "540"]);
 });
 
 test("naps count toward the day but not longest/shortest, and skip rating prompts", () => {
-  const { db, say, rows } = setup();
-  say("2026-01-06T09:00", "slept 11pm - 7am");
+  const { db, say, rows, night } = setup();
+  night("2026-01-05T23:00", "2026-01-06T07:00");
   assert.doesNotMatch(say("2026-01-06T14:00", "gn nap").text, /energetic/);
   assert.doesNotMatch(say("2026-01-06T15:00", "gm").text, /energetic/);
   assert.deepEqual(rows().map((r) => r.type), ["sleep", "nap"]);
@@ -237,13 +358,16 @@ test("text commands and admin targeting", async () => {
   await chat(db, "99", "gn <@7> !7");
   assert.equal(db.openSleep("7").evening_rating, 7);
   assert.match((await chat(db, "1", "gn <@7>"))[0].content, /not the admin/);
-  assert.match((await chat(db, "99", "!reset last <@7>"))[0].content, /Removed/);
+  assert.match((await chat(db, "99", "!reset last <@7>"))[0].content, /Took back/);
   assert.equal(db.openSleep("7"), null);
-  assert.match((await chat(db, "99", "!undo <@7>"))[0].content, /Brought back/);
+  assert.match((await chat(db, "99", "!undo <@7>"))[0].content, /Reversed/);
   await chat(db, "1", "!tz CT");
   assert.equal(db.getZone("1"), "America/Chicago");
   assert.match((await chat(db, "1", "!reset all"))[0].content, /Only the admin/);
-  await chat(db, "1", "slept 1am - 2am");
+  await chat(db, "1", "gn 1am 3 days ago");
+  await chat(db, "1", "gm 2am 3 days ago");
+  assert.match((await chat(db, "1", "!history"))[0].content, /1h/);
+  assert.match((await chat(db, "1", "!delete 999"))[0].content, /no entry/);
   const [dm, note] = await chat(db, "1", "!export");
   assert.equal(dm.files[0].name, "sleep.csv");
   assert.match(note.content, /DM/);
@@ -272,7 +396,7 @@ test("am/pm buttons only work once, for the person asked", async () => {
 
 test("slash commands are valid and follow the same rules", async () => {
   const { db } = setup();
-  assert.equal(buildSlashCommands().map((c) => c.toJSON()).length, 9);
+  assert.equal(buildSlashCommands().map((c) => c.toJSON()).length, 10);
   const run = async (commandName, opts, when, userId = "1") => {
     let out;
     const get = (k) => opts[k] ?? null;
@@ -287,7 +411,13 @@ test("slash commands are valid and follow the same rules", async () => {
   assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /Nap started: \*\*Fri Jan 9, 11:00 PM ET\*\* · "hi"/);
   assert.match(await run("gm", {}, "2026-01-10T12:00"), /ET, \*\*16h\*\*/);
   assert.match(await run("gn", { time: "8:54" }, "2026-01-10T22:00"), /8:54 AM\*\* or/);
-  assert.match(await run("slept", { from: "11", to: "7am" }, "2026-01-11T09:00"), /am or pm/);
+  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026" }, "2026-01-11T09:00"), /Mon Jan 5, 11:00 PM PT/);
+  assert.match(await run("gm", { time: "7am", date: "the 6th" }, "2026-01-11T09:00"), /8h/);
+  assert.match(await run("gn", { date: "jan 5" }, "2026-01-11T09:00"), /Add the time/);
+  assert.match(await run("gn", { time: "11pm", date: "blah" }, "2026-01-11T09:00"), /as a date/);
+  assert.match(await run("history", {}, "2026-01-11T09:00"), /2 of 2/);
+  assert.match(await run("delete", { number: 2 }, "2026-01-11T09:00"), /Deleted `#2`/);
+  assert.match(await run("undo", {}, "2026-01-11T09:00"), /Reversed/);
   assert.match(await run("gn", { user: { id: "7" } }, "2026-01-11T09:00"), /Only the admin/);
-  assert.match(await run("reset", {}, "2026-01-11T09:00"), /Removed: `\/gm`/);
+  assert.match(await run("reset", {}, "2026-01-11T09:00"), /Took back: `\/gm time:7am/);
 });

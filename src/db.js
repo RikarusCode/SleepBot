@@ -24,6 +24,7 @@ const COLUMNS = [
   "morning_rating",
   "evening_note",
   "morning_note",
+  "touched", // goes up with every action, so the latest one can be found
 ];
 
 function initDb(dbPath) {
@@ -72,6 +73,11 @@ function initDb(dbPath) {
     );
   `);
 
+  // Databases made before `touched` existed.
+  if (!db.prepare("PRAGMA table_info(sleeps)").all().some((c) => c.name === "touched")) {
+    db.exec("ALTER TABLE sleeps ADD COLUMN touched INTEGER");
+  }
+
   const q = {
     seeUser: db.prepare(`
       INSERT INTO users (user_id, username) VALUES (?, ?)
@@ -84,7 +90,13 @@ function initDb(dbPath) {
       VALUES (${COLUMNS.map(() => "?").join(", ")})`),
     deleteSleep: db.prepare(`DELETE FROM sleeps WHERE id = ?`),
     openSleep: db.prepare(`SELECT * FROM sleeps WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`),
-    latestSleep: db.prepare(`SELECT * FROM sleeps WHERE user_id = ? AND status <> 'incomplete' ORDER BY id DESC LIMIT 1`),
+    latestSleep: db.prepare(`SELECT * FROM sleeps WHERE user_id = ? ORDER BY COALESCE(touched, 0) DESC, id DESC LIMIT 1`),
+    unfinished: db.prepare(`
+      SELECT * FROM sleeps WHERE user_id = ? AND status <> 'complete' ORDER BY bed_ms DESC, id DESC`),
+    history: db.prepare(`SELECT * FROM sleeps WHERE user_id = ? ORDER BY bed_ms DESC, id DESC LIMIT ?`),
+    countSleeps: db.prepare(`SELECT COUNT(*) AS n FROM sleeps WHERE user_id = ?`),
+    nextTouch: db.prepare(`SELECT COALESCE(MAX(touched), 0) + 1 AS n FROM sleeps`),
+    forgetChange: db.prepare(`DELETE FROM changes WHERE id = ?`),
     overlap: db.prepare(`
       SELECT * FROM sleeps
       WHERE user_id = ? AND status = 'complete' AND wake_ms > ? AND bed_ms < ?
@@ -116,18 +128,31 @@ function initDb(dbPath) {
 
     openSleep: (userId) => q.openSleep.get(userId) || null,
     latestSleep: (userId) => q.latestSleep.get(userId) || null,
+    unfinishedSleeps: (userId) => q.unfinished.all(userId),
+    history: (userId, limit) => q.history.all(userId, limit),
+    countSleeps: (userId) => Number(q.countSleeps.get(userId).n),
+    // Only finds the user's own entries.
+    getSleep: (userId, id) => {
+      const row = q.getSleep.get(id);
+      return row && row.user_id === userId ? row : null;
+    },
     // A completed sleep that shares any time with fromMs..toMs.
     findOverlap: (userId, fromMs, toMs) => q.overlap.get(userId, fromMs, toMs) || null,
     completedSleeps: () => q.completed.all(),
     countIncomplete: () => Number(q.countIncomplete.get().n),
 
     // Save one user action. Each item is a full row to add (no id) or the
-    // changed fields of an existing row (with id). All of it saves, or none.
+    // changed fields of an existing row (with id), or { id, deleted: true }.
+    // All of it saves, or none. The last item counts as the latest entry.
     change: db.transaction((userId, label, items) => {
       const rows = items.map((item) => {
         const before = item.id == null ? null : { ...q.getSleep.get(item.id) };
+        if (item.deleted) {
+          q.deleteSleep.run(item.id);
+          return { id: item.id, before, after: null };
+        }
         const id = item.id ?? Number(newId.run(userId).lastInsertRowid);
-        const after = { bed_zone_flagged: 0, bed_typed: 0, ...before, ...item, id, user_id: userId };
+        const after = { bed_zone_flagged: 0, bed_typed: 0, ...before, ...item, id, user_id: userId, touched: Number(q.nextTouch.get().n) };
         put(after);
         return { id, before, after };
       });
@@ -147,13 +172,24 @@ function initDb(dbPath) {
       return change.label;
     }),
 
-    // Put back the most recently reset action. Returns its label, or null.
-    undoReset: db.transaction((userId) => {
-      const change = q.lastReverted.get(userId);
-      if (!change) return null;
-      for (const { after } of JSON.parse(change.rows_json)) put(after);
-      q.setReverted.run(0, change.id);
-      return change.label;
+    // Reverse the latest reset, or else the latest action if it was a delete.
+    // Returns its label, or null.
+    undo: db.transaction((userId) => {
+      const reset = q.lastReverted.get(userId);
+      if (reset) {
+        for (const { id, after } of JSON.parse(reset.rows_json)) {
+          if (after) put(after);
+          else q.deleteSleep.run(id);
+        }
+        q.setReverted.run(0, reset.id);
+        return reset.label;
+      }
+      const latest = q.lastChange.get(userId);
+      const rows = latest ? JSON.parse(latest.rows_json) : [];
+      if (rows.length === 0 || rows.some((r) => r.after)) return null;
+      for (const { before } of rows) put(before);
+      q.forgetChange.run(latest.id);
+      return latest.label;
     }),
 
     // Clears logged sleep for everyone. Time zone settings are kept.

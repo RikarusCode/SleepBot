@@ -109,7 +109,7 @@ client.on("debug", (info) => {
   }
 });
 
-client.once("ready", async () => {
+client.once("clientReady", async () => {
   console.log("=".repeat(50));
   console.log(`✅ Bot is ready! Logged in as ${client.user.tag}`);
   console.log(`📡 Bot ID: ${client.user.id}`);
@@ -190,7 +190,7 @@ async function checkAndSendWeeklySummary() {
 
 const context = { db, client, adminUserId: ADMIN_USER_ID, channelId: SLEEP_CHANNEL_ID };
 
-// Slash commands, am/pm buttons and time zone suggestions
+// Slash commands, buttons and time zone suggestions
 client.on("interactionCreate", async (interaction) => {
   try {
     await handleInteraction(interaction, context);
@@ -272,7 +272,7 @@ console.log("🔌 Attempting WebSocket connection to Discord...");
 client.login(TOKEN)
   .then(() => {
     clearTimeout(loginTimeout);
-    console.log("✅ Login promise resolved, waiting for 'ready' event...");
+    console.log("✅ Login promise resolved, waiting to be ready...");
   })
   .catch((error) => {
     clearTimeout(loginTimeout);

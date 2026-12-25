@@ -2,8 +2,9 @@
 // Slash commands. These build the same requests as text messages do.
 const { SlashCommandBuilder, REST, Routes } = require("discord.js");
 const { parseClock, resolveZone, suggestZones } = require("./time");
-const { handleRequest, handleZone } = require("./checkin");
-const { HELP, toPayload, handleButton, resetLast, undoReset, sendExport, resolveTarget } = require("./commands");
+const { extractDate } = require("./dates");
+const { handleRequest, handleZone, handleHistory, handleDelete } = require("./checkin");
+const { HELP, toPayload, handleButton, resetLast, undo, sendExport, resolveTarget } = require("./commands");
 
 // ---------- definitions ----------
 
@@ -23,6 +24,7 @@ function buildSlashCommands() {
   return [
     make("gn", "Going to bed")
       .addStringOption(text("time", "If it wasn't just now, e.g. 11pm"))
+      .addStringOption(text("date", "If it was another day, e.g. dec 20 or yesterday. Needs a time"))
       .addBooleanOption(nap)
       .addIntegerOption(rating("How energetic were you today? 1-10"))
       .addStringOption(text("note", "What you were up to"))
@@ -30,15 +32,8 @@ function buildSlashCommands() {
       .addUserOption(user),
     make("gm", "Waking up")
       .addStringOption(text("time", "If it wasn't just now, e.g. 7:30am"))
+      .addStringOption(text("date", "If it was another day, e.g. dec 20 or yesterday. Needs a time"))
       .addIntegerOption(rating("How energetic do you feel now? 1-10"))
-      .addStringOption(text("note", "How you slept"))
-      .addStringOption(zone(JUST_THIS))
-      .addUserOption(user),
-    make("slept", "Log a whole night or nap at once")
-      .addStringOption(text("from", "When you fell asleep, e.g. 11pm", true))
-      .addStringOption(text("to", "When you woke up, e.g. 7am", true))
-      .addBooleanOption(nap)
-      .addIntegerOption(rating("How energetic did you feel on waking? 1-10"))
       .addStringOption(text("note", "How you slept"))
       .addStringOption(zone(JUST_THIS))
       .addUserOption(user),
@@ -48,8 +43,14 @@ function buildSlashCommands() {
     make("tz", "See or change your time zone")
       .addStringOption(zone("Your new default time zone"))
       .addUserOption(user),
-    make("reset", "Remove your latest entry").addUserOption(user),
-    make("undo", "Bring back the entry you just reset").addUserOption(user),
+    make("history", "See your past entries and their numbers")
+      .addIntegerOption((o) => o.setName("count").setDescription("How many, up to 20").setMinValue(1).setMaxValue(20))
+      .addUserOption(user),
+    make("delete", "Delete one of your entries")
+      .addIntegerOption((o) => o.setName("number").setDescription("Its number in /history").setMinValue(1).setRequired(true))
+      .addUserOption(user),
+    make("reset", "Take back the last thing you did").addUserOption(user),
+    make("undo", "Reverse a delete or reset").addUserOption(user),
     make("export", "Get everyone's sleep data as a CSV in a DM"),
     make("help", "How to use SleepBot"),
   ];
@@ -91,14 +92,19 @@ function buildRequest(interaction) {
     if (!request.zone) return { problem: `I don't know the time zone "${zoneText}". Pick one from the list.` };
   }
 
-  const fields = commandName === "slept" ? { from: "bedClock", to: "wakeClock" } : { time: "clock" };
-  for (const [option, field] of Object.entries(fields)) {
-    const value = options.getString(option);
-    if (!value) continue;
-    const clock = parseClock(value.replace(/[()]/g, ""));
-    if (!clock) return { problem: `I couldn't read "${value}" as a time. Try 11pm or 7:30am.` };
-    if (clock.ambiguous && commandName === "slept") return { problem: `Is "${value}" am or pm? Add it, like 11pm.` };
-    request[field] = clock;
+  const timeText = options.getString("time");
+  if (timeText) {
+    request.clock = parseClock(timeText.replace(/[()]/g, ""));
+    if (!request.clock) return { problem: `I couldn't read "${timeText}" as a time. Try 11pm or 7:30am.` };
+  }
+
+  const dateText = options.getString("date");
+  if (dateText) {
+    if (!request.clock) return { problem: "Add the time as well as the date." };
+    const { date, rest, problem } = extractDate(dateText.replace(/,/g, " ").trim());
+    if (problem) return { problem };
+    if (!date || rest.replace(/\b(?:on|the)\b/gi, "").trim()) return { problem: `I couldn't read "${dateText}" as a date. Try dec 20.` };
+    request.date = date;
   }
   return request;
 }
@@ -137,7 +143,19 @@ async function handleInteraction(interaction, { db, client, adminUserId, channel
     case "reset":
       return interaction.reply(resetLast(db, who.id));
     case "undo":
-      return interaction.reply(undoReset(db, who.id));
+      return interaction.reply(undo(db, who.id));
+    case "history":
+      return whisper(handleHistory(db, {
+        userId: who.id,
+        username: who.username,
+        nowMs: interaction.createdTimestamp,
+        count: interaction.options.getInteger("count"),
+      }).text);
+    case "delete": {
+      const id = interaction.options.getInteger("number");
+      const entry = { userId: who.id, nowMs: interaction.createdTimestamp, label: `/delete ${id}`, id };
+      return interaction.reply(handleDelete(db, entry).text);
+    }
     case "tz":
       db.seeUser(who.id, who.username);
       return interaction.reply(handleZone(db, who.id, interaction.options.getString("timezone")).text);

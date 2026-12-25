@@ -1,8 +1,8 @@
 // src/text.js
 // Handles normal chat messages in the sleep channel.
 const { parseMessage } = require("./parse");
-const { handleRequest, handleZone } = require("./checkin");
-const { HELP, toPayload, resetLast, undoReset, sendExport, resolveTarget } = require("./commands");
+const { handleRequest, handleZone, handleHistory, handleDelete } = require("./checkin");
+const { HELP, toPayload, resetLast, undo, sendExport, resolveTarget } = require("./commands");
 
 const NOT_ALLOWED = "❌ I couldn't find that user, or you're not the admin. Nothing was changed.";
 
@@ -11,7 +11,7 @@ async function handleMessage(message, { db, client, adminUserId }) {
   const say = (content) => message.reply(typeof content === "string" ? { content } : content);
   const target = (param) => resolveTarget(param, message.author, message.guild, client, adminUserId);
 
-  const command = raw.match(/^!\s*(help|export|reset|undo|tz|timezone)\b\s*(.*)$/is);
+  const command = raw.match(/^!\s*(help|export|reset|undo|history|delete|tz|timezone)\b\s*(.*)$/is);
   if (command) {
     const name = command[1].toLowerCase();
     const mention = command[2].match(/<@!?\d+>|\buser:\s*(\S+)/i);
@@ -21,7 +21,13 @@ async function handleMessage(message, { db, client, adminUserId }) {
 
     if (name === "help") return say(HELP);
     if (name === "export") return say(await sendExport(message.author, db));
-    if (name === "undo") return say(undoReset(db, who.id));
+    if (name === "undo") return say(undo(db, who.id));
+    if (name === "history") {
+      return say(handleHistory(db, { userId: who.id, username: who.username, nowMs: message.createdTimestamp, count: arg || null }).text);
+    }
+    if (name === "delete") {
+      return say(handleDelete(db, { userId: who.id, nowMs: message.createdTimestamp, label: raw, id: arg }).text);
+    }
     if (name === "tz" || name === "timezone") {
       db.seeUser(who.id, who.username);
       return say(handleZone(db, who.id, arg).text);
@@ -33,7 +39,7 @@ async function handleMessage(message, { db, client, adminUserId }) {
       db.wipeAll();
       return say("♻️ Wiped all logged sleep.");
     }
-    return say("Use `!reset last` to remove your latest entry.");
+    return say("Use `!reset last` to take back the last thing you did, or `!delete 12` to delete an entry from `!history`.");
   }
 
   const parsed = parseMessage(raw);

@@ -8,16 +8,18 @@ A Discord bot for tracking sleep with friends. Say `gn` when you go to bed and `
 |---|---|
 | `gn` / `gm` | Going to bed / waking up, right now |
 | `gn 11pm` / `gm 7:30am` | Same, if you forgot to say it at the time |
-| `slept 11pm - 7am` | Log a whole night at once |
+| `gn 11pm dec 20` / `gm 7am dec 21` | Same, for another day |
 | `gn nap` | Start a nap. End it with a normal `gm` |
 | `!7` | Rate your energy (1-10) for your latest `gn` or `gm` |
-| `!tz CT` | Set your time zone. `!tz` shows it |
-| `!reset last` | Remove your latest entry. Repeat to go further back |
-| `!undo` | Bring back what you just reset |
+| `!history` | See your last 10 entries and their numbers. `!history 20` shows more |
+| `!delete 12` | Delete entry 12 |
+| `!reset last` | Take back the last thing you did. Repeat to go further back |
+| `!undo` | Reverse a delete or reset |
+| `!tz central` | Set your time zone. `!tz` shows it |
 | `!export` | Get everyone's data as a CSV in a DM |
 | `!help` | Show the commands |
 
-Add extras to `gn`, `gm` or `slept` in any order:
+Add extras to `gn` or `gm` in any order:
 
 ```
 gn 11pm ET !7 "long day"
@@ -27,23 +29,35 @@ gn 11pm ET !7 "long day"
 - `"long day"` is a note
 - `ET` is a time zone for this sleep only
 
-Everything also works as a slash command: `/gn`, `/gm`, `/slept`, `/rate`, `/tz`, `/reset`, `/undo`, `/export`, `/help`.
+Everything also works as a slash command: `/gn`, `/gm`, `/rate`, `/history`, `/delete`, `/reset`, `/undo`, `/tz`, `/export`, `/help`.
 
 ## The rules
 
 The bot never guesses, and it always replies with exactly what it saved.
 
 1. **Times need am or pm**, unless they are clearly 24-hour (`21:15`, `0:30`). If it's missing, the bot asks with two buttons.
-2. **A time means the last time it was that time.** It is never in the future. If it's coming up within an hour, the bot tells you to wait.
-3. **A new `gn` or `slept` replaces an unfinished `gn`.** The old one is marked incomplete and left out of stats and the CSV.
+2. **Without a date, a time means the last time it was that time.** It is never in the future. If it's coming up within an hour, the bot tells you to wait.
+3. **Only one `gn` can be open.** A second one asks before replacing it. Nothing is saved until you press a button, which works for 24 hours or until the bot restarts.
 4. **A rating on its own goes to your latest `gn` or `gm`.**
 5. **Sleeps can't overlap or last more than 24 hours.** The bot refuses and says why.
+
+A `gn` that never got a `gm` is left out of stats and the CSV until you finish it.
+
+### Dates
+
+These all work: `dec 20`, `20th of December`, `12/20`, `12/20/2026`, `2026-12-20`, `the 20th`, `monday`, `last monday`, `yesterday`, `last night`, `3 days ago`, `a week ago`.
+
+- A date needs a time with it, and means the calendar day of that time: `gn 1am dec 21` is early on the 21st.
+- Numeric dates are month first. Without a year, it's the nearest such date. Future dates are refused.
+- `gm` with a date finishes your latest unfinished `gn` from the 24 hours before it.
+- To fill in several days, send a `gn` and a `gm` for each. This doesn't affect a `gn` that's open now.
+- `8/10` could be a rating or a date, so the bot asks you to write `!8` or `aug 10`.
 
 ### Time zones
 
 Everyone starts on Pacific time. `!tz` changes your default for new entries. A zone on a message (`gn ET`) applies to that sleep only, including its `gm`.
 
-You can use PT, MT, CT, ET, AKT, HT, UTC, or a full name like `Europe/London`. PST and PDT both mean Pacific time, and daylight saving is handled for you.
+Common names all work: `CT`, `CST`, `central`, `Central Time`, `US Central`, `Chicago`, `America/Chicago`. So do Pacific, Mountain, Eastern, Alaska, Hawaii, UTC and other big cities. PST and PDT both mean Pacific time, and daylight saving is handled for you.
 
 ### Naps
 
@@ -127,9 +141,10 @@ src/
 ├── index.js     Startup, Discord connection, weekly timer
 ├── text.js      Chat messages
 ├── slash.js     Slash commands
-├── commands.js  Help, am/pm buttons, reset, undo, export, admin lookup
+├── commands.js  Help, buttons, reset, undo, export, admin lookup
 ├── parse.js     Reads a chat message
-├── checkin.js   The rules for gn, gm, slept, ratings and time zones
+├── dates.js     Reads dates
+├── checkin.js   The rules for gn, gm, ratings, history and time zones
 ├── time.js      Clock times and time zones
 ├── db.js        SQLite storage and undo history
 ├── export.js    The CSV
