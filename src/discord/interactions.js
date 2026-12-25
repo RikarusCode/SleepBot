@@ -2,7 +2,7 @@
 const { MessageFlags } = require("discord.js");
 const { parseClock } = require("../core/time");
 const { extractDate } = require("../core/dates");
-const { resolveZone, suggestZones } = require("../core/zones");
+const { resolveZone, explainZone, suggestZones } = require("../core/zones");
 const { handleRequest } = require("../core/requests");
 const { toMessage, handleButton } = require("./buttons");
 const { runCommand } = require("./commands");
@@ -80,7 +80,9 @@ function readCheckin(commandName, options) {
   const zoneText = options.getString("timezone");
 
   const zone = zoneText ? resolveZone(zoneText) : null;
-  if (zoneText && !zone) return { problem: `I don't know the time zone "${zoneText}". Pick one from the list.` };
+  if (zoneText && !zone) {
+    return { problem: explainZone(zoneText) ?? `I don't know the time zone "${zoneText}". Pick one from the list.` };
+  }
 
   const clock = timeText ? parseClock(timeText.replace(/[()]/g, "")) : null;
   if (timeText && !clock) return { problem: `I couldn't read "${timeText}" as a time. Try 11pm or 7:30am.` };

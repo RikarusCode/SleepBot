@@ -63,6 +63,8 @@ function sleepQueries(db) {
   const unfinished = db.prepare(`
     SELECT * FROM sleeps WHERE user_id = ? AND status IN ('open', 'incomplete') ORDER BY bed_ms DESC, id DESC`);
   const history = db.prepare("SELECT * FROM sleeps WHERE user_id = ? ORDER BY bed_ms DESC, id DESC LIMIT ?");
+  const byNumber = db.prepare("SELECT * FROM sleeps WHERE user_id = ? ORDER BY bed_ms, id LIMIT 1 OFFSET ?");
+  const number = db.prepare("SELECT COUNT(*) AS n FROM sleeps WHERE user_id = ? AND (bed_ms, id) <= (?, ?)");
   const count = db.prepare("SELECT COUNT(*) AS n FROM sleeps WHERE user_id = ?");
   const countIncomplete = db.prepare("SELECT COUNT(*) AS n FROM sleeps WHERE status = 'incomplete'");
   const overlap = db.prepare(`
@@ -80,6 +82,10 @@ function sleepQueries(db) {
     getLatestSleep: (userId) => latest.get(userId) ?? null,
     getUnfinishedSleeps: (userId) => unfinished.all(userId),
     getHistory: (userId, limit) => history.all(userId, limit),
+    // People see entries numbered 1, 2, 3... by bedtime, with no gaps. Ids are
+    // shared by everyone and never reused, so they are only used internally.
+    getSleepByNumber: (userId, n) => (n >= 1 ? byNumber.get(userId, n - 1) ?? null : null),
+    getNumber: (sleep) => number.get(sleep.user_id, sleep.bed_ms, sleep.id).n,
     countSleeps: (userId) => count.get(userId).n,
     countIncomplete: () => countIncomplete.get().n,
     // A completed sleep that shares any time with fromMs..toMs.

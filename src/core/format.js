@@ -73,8 +73,8 @@ function formatSaved(sleep) {
   return join(parts) + predictedTip(sleep.bed_typed);
 }
 
-// One line of !history.
-function formatEntry(sleep, nowMs) {
+// One line of !history. `number` is its place in the list, not its database id.
+function formatEntry(sleep, number, nowMs) {
   const year = inZone(sleep.bed_ms, sleep.bed_zone).year;
   const thisYear = inZone(nowMs, sleep.bed_zone).year;
   const parts = [
@@ -85,7 +85,7 @@ function formatEntry(sleep, nowMs) {
     sleep.evening_note && `"${shorten(sleep.evening_note)}"`,
     sleep.morning_note && `"${shorten(sleep.morning_note)}"`,
   ];
-  return `\`#${sleep.id}\` ${sleep.type === "nap" ? "😴 Nap: " : ""}${join(parts)}`;
+  return `\`#${number}\` ${sleep.type === "nap" ? "😴 Nap: " : ""}${join(parts)}`;
 }
 
 const join = (parts) => parts.filter(Boolean).join(" · ");

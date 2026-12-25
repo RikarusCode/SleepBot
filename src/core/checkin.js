@@ -21,7 +21,7 @@ function handleGoodNight(db, request) {
   // still open. It waits for its own dated gm and leaves the others alone.
   const isBackfill = Boolean(request.date && (laterSleep || nowMs - ms > MAX_SLEEP || open?.bed_ms >= ms));
   const overlap = isBackfill ? db.findOverlap(userId, ms, ms + 1) : laterSleep;
-  if (overlap) return overlapProblem(overlap);
+  if (overlap) return overlapProblem(db, overlap);
 
   const replaced = isBackfill ? null : open;
   if (replaced && request.replaceId !== replaced.id) return askToReplace(request, replaced, ms, zone);
@@ -55,7 +55,7 @@ function handleGoodMorning(db, request) {
   if (reply) return reply;
 
   const overlap = db.findOverlap(userId, target.bed_ms, moment.ms);
-  if (overlap) return overlapProblem(overlap);
+  if (overlap) return overlapProblem(db, overlap);
   if (request.nap && target.type !== "nap" && request.wasNap == null) return askIfNap(request, target);
 
   const saved = db.recordChange(userId, request.label, [
@@ -126,10 +126,9 @@ function matchDatedGn(db, request) {
 
 // ---------- questions and refusals ----------
 
-function overlapProblem(sleep) {
-  return problem(
-    `That overlaps \`#${sleep.id}\`: ${formatSleep(sleep)}. To remove it, send \`!delete ${sleep.id}\`.`,
-  );
+function overlapProblem(db, sleep) {
+  const number = db.getNumber(sleep);
+  return problem(`That overlaps \`#${number}\`: ${formatSleep(sleep)}. To remove it, send \`!delete ${number}\`.`);
 }
 
 function askToReplace(request, open, ms, zone) {

@@ -72,3 +72,33 @@ test("undo drops a question about an entry that's gone again", () => {
   undo(db, { user });
   assert.equal(db.getQuestion("1"), null);
 });
+
+test("history numbers start at 1 for each person and have no gaps", () => {
+  const { db, say, night } = setup();
+  const call = (userId, arg = "") => ({ user: { id: userId, username: "u" }, nowMs: at("2026-01-12T12:00"), label: "x", arg });
+  const numbers = (userId = "1") => [...showHistory(db, call(userId)).text.matchAll(/^`#(\d+)` \w+ (\w+ \d+)/gm)].map((m) => `${m[1]} ${m[2]}`);
+
+  // Entries by someone else, and ones taken back, don't use up numbers.
+  night("2026-01-05T23:00", "2026-01-06T07:00", "2");
+  say("2026-01-06T22:00", "gn");
+  resetLast(db, call("1"));
+  say("2026-01-06T23:00", "gn");
+  assert.deepEqual(numbers(), ["1 Jan 6"]);
+  say("2026-01-07T07:00", "gm");
+  night("2026-01-07T23:00", "2026-01-08T07:00");
+  night("2026-01-08T23:00", "2026-01-09T07:00");
+
+  // An older night slots in by date.
+  say("2026-01-09T12:00", "gn 11pm jan 4");
+  assert.deepEqual(numbers(), ["4 Jan 8", "3 Jan 7", "2 Jan 6", "1 Jan 4"]);
+  assert.match(say("2026-01-09T12:01", "gn 1am jan 8").text, /overlaps `#3`.*!delete 3/);
+
+  assert.match(deleteEntry(db, call("1", "2")).text, /Deleted `#2` Tue Jan 6.*moved down/s);
+  assert.deepEqual(numbers(), ["3 Jan 8", "2 Jan 7", "1 Jan 4"]);
+  assert.doesNotMatch(deleteEntry(db, call("1", "3")).text, /moved down/);
+  undo(db, call("1"));
+  undo(db, call("1"));
+  assert.deepEqual(numbers(), ["4 Jan 8", "3 Jan 7", "2 Jan 6", "1 Jan 4"]);
+  for (const missing of ["0", "5"]) assert.match(deleteEntry(db, call("1", missing)).text, /no entry/);
+  assert.deepEqual(numbers("2"), ["1 Jan 5"]);
+});

@@ -1,6 +1,6 @@
 // Looking back at entries, fixing mistakes, and the time zone setting.
 const { formatEntry } = require("./format");
-const { getUserZone, resolveZone, zoneLabel } = require("./zones");
+const { getUserZone, resolveZone, explainZone, isFixedOffset, zoneLabel } = require("./zones");
 
 const DEFAULT_COUNT = 10;
 const MAX_COUNT = 20;
@@ -15,17 +15,18 @@ function showHistory(db, { user, nowMs, arg }) {
   const sleeps = db.getHistory(user.id, count);
   if (sleeps.length === 0) return { text: `No entries for ${user.username} yet.` };
 
+  const total = db.countSleeps(user.id);
   const lines = [];
   let length = 0;
-  for (const sleep of sleeps) {
-    const line = formatEntry(sleep, nowMs);
+  for (const [index, sleep] of sleeps.entries()) {
+    const line = formatEntry(sleep, total - index, nowMs);
     if (length + line.length > MAX_LIST_LENGTH) break;
     lines.push(line);
     length += line.length + 1;
   }
   return {
     text: [
-      `📖 **${user.username}'s entries**, newest first (${lines.length} of ${db.countSleeps(user.id)})`,
+      `📖 **${user.username}'s entries**, newest first (${lines.length} of ${total})`,
       ...lines,
       "Delete one with `!delete` and its number. Finish an old one with a date, like `gm 7am dec 21`.",
     ].join("\n"),
@@ -33,16 +34,18 @@ function showHistory(db, { user, nowMs, arg }) {
 }
 
 function deleteEntry(db, { user, nowMs, label, arg }) {
-  const id = arg.match(/^#?(\d{1,9})$/)?.[1];
-  if (!id) return { text: "⚠️ Which entry? Send `!history` to see the numbers, then `!delete 12`." };
-  const sleep = db.getSleep(user.id, Number(id));
+  const number = Number(arg.match(/^#?(\d{1,9})$/)?.[1] ?? NaN);
+  if (Number.isNaN(number)) return { text: "⚠️ Which entry? Send `!history` to see the numbers, then `!delete 12`." };
+  const sleep = db.getSleepByNumber(user.id, number);
   if (!sleep) {
-    return { text: `⚠️ There's no entry \`#${id}\`. Send \`!history\` to see the numbers. Nothing was deleted.` };
+    return { text: `⚠️ There's no entry \`#${number}\`. Send \`!history\` to see the numbers. Nothing was deleted.` };
   }
 
   db.recordChange(user.id, label, [{ id: sleep.id, deleted: true }]);
   db.clearQuestion(user.id);
-  return { text: `🗑️ Deleted ${formatEntry(sleep, nowMs)}\nTo bring it back, send \`!undo\`.` };
+  const wasNewest = number > db.countSleeps(user.id);
+  const renumbered = wasNewest ? "" : " Newer entries each moved down a number.";
+  return { text: `🗑️ Deleted ${formatEntry(sleep, number, nowMs)}\nTo bring it back, send \`!undo\`.${renumbered}` };
 }
 
 function resetLast(db, { user }) {
@@ -68,12 +71,13 @@ function timeZone(db, { user, arg }) {
   }
   const zone = resolveZone(arg);
   if (!zone) {
-    return {
-      text: "⚠️ I don't know that time zone. Try `central`, `CT`, a big city like `Chicago`, or a full name like `Europe/London`. Nothing was changed.",
-    };
+    const reason =
+      explainZone(arg) ?? "I don't know that time zone. Try `CT`, a big city, a country, or an offset like `UTC+5:30`.";
+    return { text: `⚠️ ${reason} Nothing was changed.` };
   }
   db.setZone(user.id, zone);
-  return { text: `🌍 Your time zone is now **${zoneLabel(zone)}**. Entries you already logged keep theirs.` };
+  const tip = isFixedOffset(zone) ? "\nIt won't follow daylight saving. If yours does, use a city instead." : "";
+  return { text: `🌍 Your time zone is now **${zoneLabel(zone)}**. Entries you already logged keep theirs.${tip}` };
 }
 
 module.exports = { showHistory, deleteEntry, resetLast, undo, timeZone };

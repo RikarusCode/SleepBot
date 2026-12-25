@@ -12,7 +12,7 @@ A Discord bot for tracking sleep with friends. Say `gn` when you go to bed and `
 | `gn nap` | Start a nap. End it with a normal `gm` |
 | `!7` | Rate your energy (1-10) for your latest `gn` or `gm` |
 | `!history` | See your last 10 entries and their numbers. `!history 20` shows more |
-| `!delete 12` | Delete entry 12 |
+| `!delete 12` | Delete entry 12. Entries are numbered from your oldest, so newer ones move down a number |
 | `!reset last` | Take back the last thing you did. Repeat to go further back |
 | `!undo` | Reverse a delete or reset |
 | `!tz central` | Set your time zone. `!tz` shows it |
@@ -61,7 +61,20 @@ These all work: `dec 20`, `20th of December`, `12/20`, `12/20/2026`, `2026-12-20
 
 Everyone starts on Pacific time. `!tz` changes your default for new entries. A zone on a message (`gn ET`) applies to that sleep only, including its `gm`.
 
-Common names all work: `CT`, `CST`, `central`, `Central Time`, `US Central`, `Chicago`, `America/Chicago`. So do Pacific, Mountain, Eastern, Alaska, Hawaii, UTC and other big cities. PST and PDT both mean Pacific time, and daylight saving is handled for you.
+These all work:
+
+- **US zones:** `CT`, `CST`, `central`, `Central Time`, `US Central`. PST and PDT both mean Pacific time.
+- **Cities:** `Chicago`, `Austin`, `Austin TX`, `Mumbai`, `São Paulo`
+- **Countries, states and provinces:** `Japan`, `UK`, `California`, `Ontario`
+- **Other abbreviations:** `JST`, `CET`, `AEST`
+- **Offsets:** `UTC+5:30`, `GMT-3`. With `!tz`, `+5:30` is enough.
+- **Official names:** `America/Chicago`
+
+Daylight saving is handled for you, except with offsets, which never change.
+
+If a name could mean more than one time zone, like `Canada`, `Portland` or `IST`, the bot asks for something more exact. `gn austin` could be said to a friend, so when a place is also a person's name and there's nothing else in the message, write `gn austin time`.
+
+To add a place, edit `src/core/places.js`.
 
 ### Naps
 
@@ -73,7 +86,7 @@ One row per completed sleep or nap, oldest first. Empty cells mean no data. Slee
 
 | Column | Meaning |
 |---|---|
-| `sleep_id` | Unique number for the row |
+| `sleep_id` | Unique number for the row. Not the same as the numbers in `!history` |
 | `user_id`, `username` | Who. Group by `user_id`, since usernames can change |
 | `type` | `sleep` or `nap` |
 | `wake_date`, `wake_weekday` | The local day you woke up. Group by this for daily totals |
@@ -153,6 +166,7 @@ src/
 │   ├── moments.js    Turns a time and date into an exact moment, or a question
 │   ├── parse.js      Reads a chat message
 │   ├── dates.js, time.js, zones.js    Reads dates, clock times and time zones
+│   ├── places.js     Cities, countries and states for each time zone
 │   └── format.js     Wording for times and entries
 ├── storage/     SQLite tables, queries, and undo history
 ├── discord/     Messages, slash commands, buttons, and the Monday post

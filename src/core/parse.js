@@ -6,7 +6,7 @@
 // Returns null when the message isn't for the bot, or { kind: "ERROR", message }
 // when it is but part of it can't be understood. Nothing is silently dropped.
 const { parseClock } = require("./time");
-const { resolveZone, isCommonZoneName } = require("./zones");
+const { UTC_OFFSET, resolveZone, explainZone, isZoneAbbreviation, couldBePerson } = require("./zones");
 const { extractDate, MONTHS } = require("./dates");
 
 const GREETINGS = [
@@ -58,6 +58,7 @@ function parseGreeting(kind, text, isShort) {
 
   scanner.rest = scanner.rest.replace(/[(),]/g, " ").replace(/\s+/g, " ").trim();
   const nap = Boolean(scanner.take(/\bnap\b/i));
+  const offset = scanner.take(UTC_OFFSET)?.[0]; // before times, so "+5:30" isn't read as one
 
   const unclear = scanner.rest.match(RATING_OR_DATE);
   if (unclear) {
@@ -80,12 +81,18 @@ function parseGreeting(kind, text, isShort) {
 
   // Whatever is left has to be a time zone.
   const leftover = meaningfulWords(scanner.rest).join(" ");
-  const zone = leftover ? resolveZone(leftover) : null;
-  const isPlainGreeting = !isShort && !clock && !nap && rating == null && !note;
-  if (leftover && isPlainGreeting && !(zone && isCommonZoneName(leftover))) return null;
-  if (leftover && !zone) {
-    const shown = leftover.replaceAll("`", "").slice(0, 80);
-    return error(`I don't understand \`${shown}\`. Notes go in "quotes". See \`!help\`.`);
+  const isPlain = !clock && !nap && !offset && rating == null && !note;
+  if (leftover && isPlain && !isShort && !isZoneAbbreviation(leftover)) return null;
+
+  const shown = leftover.replaceAll("`", "").slice(0, 80);
+  if (leftover && offset) return error(`I see \`${shown}\` and \`${offset}\`. Use just one time zone.`);
+  if (isPlain && couldBePerson(leftover)) {
+    return error(`If \`${shown}\` is your time zone, write \`${shown} time\`.`);
+  }
+  const zoneText = offset ?? leftover;
+  const zone = zoneText ? resolveZone(zoneText) : null;
+  if (zoneText && !zone) {
+    return error(explainZone(offset ?? shown) ?? `I don't understand \`${shown}\`. Notes go in "quotes". See \`!help\`.`);
   }
 
   if (date && !clock) return error(`Add the time too, like \`${kind.toLowerCase()} ${example} dec 20\`.`);
