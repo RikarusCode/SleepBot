@@ -48,20 +48,41 @@ function gmExample(sleep) {
   return `\`gm 7am ${day}\``;
 }
 
-// The reply after saving something, kept short so the channel stays tidy:
-// "🌙 11:00 PM" or "☀️ 11:00 PM → 7:30 AM, **8h 30m**". !history has the rest.
-function formatSaved(sleep) {
+// The reply after saving something. Typed messages get a short one, so the
+// channel stays tidy. Slash commands leave no message behind, so theirs is full.
+function formatSaved(sleep, isFull) {
+  const text = isFull ? fullReply(sleep) : shortReply(sleep);
+  if (sleep.status === "incomplete") return `${text}\nFinish it with something like ${gmExample(sleep)}.`;
+  return text + predictedTip(sleep.status === "complete" ? sleep.wake_typed : sleep.bed_typed);
+}
+
+// "🌙 11:00 PM" or "☀️ 11:00 PM → 7:30 AM, **8h 30m**"
+function shortReply(sleep) {
   const isNap = sleep.type === "nap";
   const bedTime = formatTime(sleep.bed_ms, sleep.bed_zone);
-  if (sleep.status === "complete") {
-    const wakeTime = formatTime(sleep.wake_ms, sleep.wake_zone);
-    const duration = formatDuration(minutesAsleep(sleep));
-    return `${isNap ? "😴" : "☀️"} ${bedTime} → ${wakeTime}, **${duration}**${predictedTip(sleep.wake_typed)}`;
-  }
+  if (sleep.status !== "complete") return `${isNap ? "😴" : "🌙"} ${bedTime}`;
+  const wakeTime = formatTime(sleep.wake_ms, sleep.wake_zone);
+  return `${isNap ? "😴" : "☀️"} ${bedTime} → ${wakeTime}, **${formatDuration(minutesAsleep(sleep))}**`;
+}
 
-  const text = `${isNap ? "😴" : "🌙"} ${bedTime}`;
-  if (sleep.status === "incomplete") return `${text}\nFinish it with something like ${gmExample(sleep)}.`;
-  return text + predictedTip(sleep.bed_typed);
+// "🌙 In bed: **Tue Dec 22, 11:00 PM PT** · 7/10 · "long day""
+function fullReply(sleep) {
+  const isNap = sleep.type === "nap";
+  const evening = sleep.evening_rating;
+  const morning = sleep.morning_rating;
+  if (sleep.status !== "complete") {
+    return join([
+      `${isNap ? "😴 Nap started" : "🌙 In bed"}: **${formatBedtime(sleep)}**`,
+      evening != null && `${evening}/10`,
+      sleep.evening_note && `"${sleep.evening_note}"`,
+    ]);
+  }
+  return join([
+    `${isNap ? "😴 Nap" : "☀️ Slept"}: ${formatSleep(sleep)}`,
+    evening != null && `${isNap ? "before" : "evening"} ${evening}/10`,
+    morning != null && `${isNap ? "after" : "morning"} ${morning}/10`,
+    sleep.morning_note && `"${sleep.morning_note}"`,
+  ]);
 }
 
 // One line of !history. `number` is its place in the list, not its database id.

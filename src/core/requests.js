@@ -3,6 +3,7 @@
 //
 // Request: { kind, userId, username, nowMs, label, ...what was asked for }
 //   `label` is what the user sent, shown again by reset and undo.
+//   `isFull` asks for every detail in the reply, not just the time.
 //
 // Reply: { text } or, when the bot has a question, { text, choices }
 //   Each choice has a label and either the request to run next or a final text.

@@ -41,7 +41,7 @@ function handleGoodNight(db, request) {
   if (replaced) changes.unshift({ id: replaced.id, status: "incomplete" });
   const saved = db.recordChange(userId, request.label, changes);
 
-  let text = formatSaved(saved);
+  let text = formatSaved(saved, request.isFull);
   if (replaced) {
     text += `\nYour \`gn\` from ${formatBedtime(replaced)} won't count, unless you finish it with something like ${gmExample(replaced)}.`;
   }
@@ -70,7 +70,7 @@ function handleGoodMorning(db, request) {
       morning_note: request.note,
     },
   ]);
-  return askForRating(db, request, saved, formatSaved(saved));
+  return askForRating(db, request, saved, formatSaved(saved, request.isFull));
 }
 
 // ---------- which gn does a gm finish? ----------

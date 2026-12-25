@@ -90,6 +90,40 @@ test("rating buttons are laid out in rows Discord accepts", async () => {
   assert.deepEqual(components.map((r) => r.toJSON().components.length), [5, 5]);
 });
 
+test("slash command replies stay full after a rating button, typed ones stay short", async () => {
+  const { db } = setup();
+  const slash = async (commandName, opts, when) => {
+    let out;
+    const get = (key) => opts[key] ?? null;
+    await handleInteraction({
+      commandName, channelId: "c", user: { id: "1", username: "user1" }, guild: null, createdTimestamp: at(when),
+      isAutocomplete: () => false, isButton: () => false, isChatInputCommand: () => true,
+      options: { getString: get, getInteger: get, getBoolean: get, getUser: get, data: [] },
+      reply: async (m) => { out = m; },
+    }, context(db));
+    return out;
+  };
+  const tap = async ({ components }, n) => (await press(db, "1", components[n > 5 ? 1 : 0].toJSON().components[(n - 1) % 5].custom_id)).update;
+
+  const night = await slash("gn", { note: "long day" }, "2026-01-09T23:00");
+  assert.match(night.content, /^🌙 In bed: \*\*Fri Jan 9, 11:00 PM PT\*\* · "long day"\n/);
+  assert.equal((await tap(night, 7)).content, '🌙 In bed: **Fri Jan 9, 11:00 PM PT** · 7/10 · "long day"');
+  const morning = await slash("gm", { note: "ok" }, "2026-01-10T07:00");
+  assert.match((await tap(morning, 4)).content, /^☀️ Slept: .*PT, \*\*8h\*\* · evening 7\/10 · morning 4\/10 · "ok"$/);
+
+  // The am/pm question and last night's reminder keep it too.
+  const which = await slash("gn", { time: "11:00" }, "2026-01-11T01:00");
+  await tap(which, 2);
+  const reminder = await slash("gm", {}, "2026-01-11T07:00");
+  const next = await tap(reminder, 3);
+  assert.match(next.content, /^☀️ Slept: .*evening 3\/10/);
+  assert.match((await tap(next, 9)).content, /morning 9\/10$/);
+
+  const [typed] = await chat(db, "1", 'gn "hi"', at("2026-01-11T23:00"));
+  assert.match(typed.content, /^🌙 11:00 PM\n/);
+  assert.equal((await tap(typed, 5)).content, "🌙 11:00 PM");
+});
+
 test("slash commands are valid and follow the same rules", async () => {
   const { db } = setup();
   assert.equal(defineSlashCommands().map((c) => c.toJSON()).length, 10);
@@ -104,12 +138,12 @@ test("slash commands are valid and follow the same rules", async () => {
     }, context(db));
     return out;
   };
-  assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /^😴 11:00 PM$/);
+  assert.match(await run("gn", { time: "11pm", timezone: "ET", nap: true, note: "hi" }, "2026-01-10T12:00"), /^😴 Nap started: \*\*Fri Jan 9, 11:00 PM ET\*\* · "hi"$/);
   const nap = db.getOpenSleep("1");
   assert.deepEqual([nap.bed_ms, nap.bed_zone, nap.evening_note], [at("2026-01-09T23:00", "America/New_York"), "America/New_York", "hi"]);
-  assert.match(await run("gm", {}, "2026-01-10T12:00"), /\*\*16h\*\*/);
+  assert.match(await run("gm", {}, "2026-01-10T12:00"), /ET, \*\*16h\*\*/);
   assert.match(await run("gn", { time: "8:54" }, "2026-01-10T22:00"), /8:54 AM\*\* or/);
-  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026", rating: 5 }, "2026-01-11T09:00"), /^🌙 11:00 PM/);
+  assert.match(await run("gn", { time: "11pm", date: "Jan 5, 2026", rating: 5 }, "2026-01-11T09:00"), /^🌙 In bed: \*\*Mon Jan 5, 11:00 PM PT\*\* · 5\/10/);
   assert.equal(db.getLatestSleep("1").bed_ms, at("2026-01-05T23:00"));
   assert.match(await run("gm", { time: "7am", date: "the 6th", rating: 5 }, "2026-01-11T09:00"), /8h/);
   assert.match(await run("gn", { date: "jan 5" }, "2026-01-11T09:00"), /Add the time/);

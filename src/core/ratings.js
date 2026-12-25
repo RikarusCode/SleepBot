@@ -31,12 +31,12 @@ function askForRating(db, request, sleep, text) {
 
 // Adds a question and its buttons to a reply.
 function ask(db, request, sleep, text, field, isOld) {
-  const { userId, username, nowMs } = request;
+  const { userId, username, nowMs, isFull } = request;
   const isReminder = field === EVENING && sleep.status === "complete" && sleep.wake_ms <= nowMs;
 
   // Buttons are stored in the database, so these names have to stay the same.
   const about = { sleepId: sleep.id, field, older: isOld };
-  const base = { userId, username, nowMs, ...about };
+  const base = { userId, username, nowMs, isFull, ...about };
   db.setQuestion(userId, about);
 
   const choices = Array.from({ length: 10 }, (_, i) => ({
@@ -69,7 +69,7 @@ function handleRating(db, request) {
   const field = about?.field ?? (sleep.status === "complete" ? MORNING : EVENING);
   const saved = db.recordChange(userId, request.label, [{ id: sleep.id, [field]: rating, keepOrder: true }]);
 
-  const text = isButton ? formatSaved(saved) : `✅ **${rating}/10** for your ${ratedEvent(saved, field)}.`;
+  const text = isButton ? formatSaved(saved, request.isFull) : `✅ **${rating}/10** for your ${ratedEvent(saved, field)}.`;
   return askAboutMorning(db, request, saved, text, field, about?.older ?? true);
 }
 
@@ -80,7 +80,7 @@ function ratedEvent(sleep, field) {
 function handleSkip(db, request) {
   const sleep = db.getSleep(request.userId, request.sleepId);
   if (!sleep) return entryDeleted();
-  return askAboutMorning(db, request, sleep, formatSaved(sleep), request.field, request.older);
+  return askAboutMorning(db, request, sleep, formatSaved(sleep, request.isFull), request.field, request.older);
 }
 
 // Once last night is rated or skipped, move on to this morning.

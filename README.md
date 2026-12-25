@@ -33,7 +33,7 @@ Everything also works as a slash command: `/gn`, `/gm`, `/rate`, `/history`, `/d
 
 ## The rules
 
-The bot never guesses. It replies with just the time it saved, like `🌙 11:00 PM` or `☀️ 11:00 PM → 7:30 AM, 8h 30m`. `!history` shows the date, time zone, ratings and notes.
+The bot never guesses. Typed messages get a short reply with the time it saved, like `🌙 11:00 PM` or `☀️ 11:00 PM → 7:30 AM, 8h 30m`. Slash commands get a full one with the date, time zone, ratings and note, since there is no message to look back at. `!history` shows everything too.
 
 1. **Times need am or pm**, unless they are clearly 24-hour (`21:15`, `0:30`). If it's missing, the bot asks with two buttons.
 2. **Without a date, a time means the last time it was that time.** If it's also coming up within an hour, the bot asks which day you mean.

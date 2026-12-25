@@ -43,7 +43,7 @@ async function handleSlashCommand(interaction, context) {
   if (["gn", "gm", "rate"].includes(commandName)) {
     const request = commandName === "rate" ? readRating(options) : readCheckin(commandName, options);
     if (request.problem) return replyPrivately(interaction, `⚠️ ${request.problem} Nothing was logged.`);
-    const reply = handleRequest(context.db, { ...request, userId: user.id, username: user.username, nowMs });
+    const reply = handleRequest(context.db, { ...request, userId: user.id, username: user.username, nowMs, isFull: true });
     return interaction.reply(toMessage(context.db, reply, requester.id));
   }
 
