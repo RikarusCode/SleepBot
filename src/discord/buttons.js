@@ -30,6 +30,20 @@ function toMessage(db, reply, askedBy) {
   return { content: reply.text, components };
 }
 
+// Adds the reply's reaction, if it has one, and returns what is left to say:
+// just the question, or null. If reacting fails, the whole reply is still due.
+async function react(reply, getMessage) {
+  if (!reply.reaction) return reply;
+  try {
+    const message = await getMessage();
+    await message.react(reply.reaction);
+  } catch (error) {
+    console.error("Could not add a reaction, so replying instead:", error.message);
+    return reply;
+  }
+  return reply.choices ? { text: reply.question, choices: reply.choices } : null;
+}
+
 function styleOf({ danger, quiet }) {
   if (danger) return ButtonStyle.Danger;
   return quiet ? ButtonStyle.Secondary : ButtonStyle.Primary;
@@ -58,7 +72,16 @@ async function handleButton(interaction, { db }) {
   db.deleteButtons(key);
   const choice = question.choices[Number(index)];
   const reply = choice.request ? handleRequest(db, choice.request) : { text: choice.text };
-  await interaction.update(toMessage(db, reply, question.askedBy));
+  if (!reply.reaction) {
+    await interaction.update(toMessage(db, reply, question.askedBy));
+    return;
+  }
+
+  // The reaction goes on the gn itself, and an answered question is removed.
+  await interaction.deferUpdate();
+  const remaining = await react(reply, () => interaction.message.fetchReference());
+  if (remaining) await interaction.editReply(toMessage(db, remaining, question.askedBy));
+  else await interaction.deleteReply();
 }
 
-module.exports = { toMessage, handleButton };
+module.exports = { toMessage, react, handleButton };

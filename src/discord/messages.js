@@ -1,7 +1,7 @@
 // Handles chat messages in the sleep channel.
 const { parseMessage } = require("../core/parse");
 const { handleRequest } = require("../core/requests");
-const { toMessage } = require("./buttons");
+const { toMessage, react } = require("./buttons");
 const { COMMAND_NAMES, runCommand } = require("./commands");
 const { isAdmin, resolveTarget } = require("./users");
 
@@ -12,7 +12,9 @@ async function handleMessage(message, context) {
   if (message.author.bot || message.channelId !== context.channelId) return;
   try {
     const reply = await replyTo(message, context);
-    if (reply) await message.reply(toMessage(context.db, reply, message.author.id));
+    if (!reply) return;
+    const remaining = await react(reply, () => message);
+    if (remaining) await message.reply(toMessage(context.db, remaining, message.author.id));
   } catch (error) {
     console.error("Could not handle a message:", error);
     await message.reply("Something went wrong handling that.").catch(() => {});

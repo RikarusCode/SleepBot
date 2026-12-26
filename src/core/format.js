@@ -56,6 +56,12 @@ function formatSaved(sleep, isFull) {
   return text + predictedTip(sleep.status === "complete" ? sleep.wake_typed : sleep.bed_typed);
 }
 
+// A typed gn only gets a reaction. Discord falls back to the text if it can't react.
+function withReaction(reply, sleep, isFull) {
+  if (isFull || sleep.status === "complete") return reply;
+  return { ...reply, reaction: sleep.type === "nap" ? "😴" : "🌙" };
+}
+
 // "🌙 11:00 PM" or "☀️ 11:00 PM → 7:30 AM, **8h 30m**"
 function shortReply(sleep) {
   const isNap = sleep.type === "nap";
@@ -118,6 +124,7 @@ module.exports = {
   formatDuration,
   formatSleep,
   formatSaved,
+  withReaction,
   formatEntry,
   gmExample,
 };

@@ -3,7 +3,7 @@ const { HOUR, DAY } = require("./time");
 const { getUserZone } = require("./zones");
 const { resolveMoment, askAmPm } = require("./moments");
 const { askForRating } = require("./ratings");
-const { problem, formatDayTime, formatBedtime, formatSleep, formatSaved, gmExample } = require("./format");
+const { problem, formatDayTime, formatBedtime, formatSleep, formatSaved, withReaction, gmExample } = require("./format");
 
 const MAX_SLEEP = DAY;
 
@@ -45,7 +45,7 @@ function handleGoodNight(db, request) {
   if (replaced) {
     text += `\nYour \`gn\` from ${formatBedtime(replaced)} won't count, unless you finish it with something like ${gmExample(replaced)}.`;
   }
-  return askForRating(db, request, saved, text);
+  return withReaction(askForRating(db, request, saved, text), saved, request.isFull);
 }
 
 function handleGoodMorning(db, request) {

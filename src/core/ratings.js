@@ -1,7 +1,7 @@
 // Energy ratings. Entries are saved before the bot asks, so a question can
 // always be ignored.
 const { DAY } = require("./time");
-const { problem, formatBedtime, formatWakeTime, formatSaved } = require("./format");
+const { problem, formatBedtime, formatWakeTime, formatSaved, withReaction } = require("./format");
 
 const EVENING = "evening_rating";
 const MORNING = "morning_rating";
@@ -44,7 +44,8 @@ function ask(db, request, sleep, text, field, isOld) {
     request: { ...base, kind: "RATING", rating: i + 1, label: `!${i + 1}` },
   }));
   if (isOld || isReminder) choices.push({ label: "Skip", quiet: true, request: { ...base, kind: "SKIP" } });
-  return { text: `${text}\n${questionText(field, isOld, isReminder)}`, choices };
+  const question = questionText(field, isOld, isReminder);
+  return { text: `${text}\n${question}`, question, choices };
 }
 
 function questionText(field, isOld, isReminder) {
@@ -70,7 +71,8 @@ function handleRating(db, request) {
   const saved = db.recordChange(userId, request.label, [{ id: sleep.id, [field]: rating, keepOrder: true }]);
 
   const text = isButton ? formatSaved(saved, request.isFull) : `✅ **${rating}/10** for your ${ratedEvent(saved, field)}.`;
-  return askAboutMorning(db, request, saved, text, field, about?.older ?? true);
+  const reply = askAboutMorning(db, request, saved, text, field, about?.older ?? true);
+  return isButton ? withReaction(reply, saved, request.isFull) : reply;
 }
 
 function ratedEvent(sleep, field) {
@@ -80,7 +82,8 @@ function ratedEvent(sleep, field) {
 function handleSkip(db, request) {
   const sleep = db.getSleep(request.userId, request.sleepId);
   if (!sleep) return entryDeleted();
-  return askAboutMorning(db, request, sleep, formatSaved(sleep, request.isFull), request.field, request.older);
+  const text = formatSaved(sleep, request.isFull);
+  return withReaction(askAboutMorning(db, request, sleep, text, request.field, request.older), sleep, request.isFull);
 }
 
 // Once last night is rated or skipped, move on to this morning.

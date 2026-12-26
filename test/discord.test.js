@@ -26,6 +26,7 @@ async function chat(db, userId, content, nowMs = Date.now(), overrides = {}) {
     guild: null,
     author: { id: userId, username: `user${userId}`, send: async (m) => out.push(m) },
     reply: async (m) => out.push(m),
+    react: async (emoji) => out.push({ emoji }),
     ...overrides,
   };
   await handleMessage(message, context(db));
@@ -33,7 +34,7 @@ async function chat(db, userId, content, nowMs = Date.now(), overrides = {}) {
 }
 
 // Presses a button and returns what the bot did with it.
-async function press(db, userId, customId) {
+async function press(db, userId, customId, canReact = true) {
   const out = {};
   const interaction = {
     customId,
@@ -42,6 +43,15 @@ async function press(db, userId, customId) {
     isButton: () => true,
     reply: async (m) => { out.reply = m; },
     update: async (m) => { out.update = m; },
+    deferUpdate: async () => {},
+    editReply: async (m) => { out.update = m; },
+    deleteReply: async () => { out.deleted = true; },
+    message: {
+      fetchReference: async () => {
+        if (!canReact) throw new Error("Unknown message");
+        return { react: async (emoji) => { out.emoji = emoji; } };
+      },
+    },
   };
   await handleInteraction(interaction, context(db));
   return out;
@@ -79,18 +89,18 @@ test("am/pm buttons only work once, for the person asked", async () => {
   const [{ components }] = await chat(db, "1", "gn 8:54 !5", at("2026-01-10T12:00"));
   const customId = components[0].toJSON().components[1].custom_id;
   assert.match((await press(db, "2", customId)).reply.content, /Only the person/);
-  assert.match((await press(db, "1", customId)).update.content, /^🌙 8:54 PM$/);
+  assert.deepEqual(await press(db, "1", customId), { emoji: "🌙", deleted: true });
   assert.equal(db.getOpenSleep("1").bed_ms, at("2026-01-09T20:54"));
   assert.match((await press(db, "1", customId)).update.content, /no longer work/);
 });
 
 test("rating buttons are laid out in rows Discord accepts", async () => {
   const { db } = setup();
-  const [{ components }] = await chat(db, "1", "gn");
+  const [, { components }] = await chat(db, "1", "gn");
   assert.deepEqual(components.map((r) => r.toJSON().components.length), [5, 5]);
 });
 
-test("slash command replies stay full after a rating button, typed ones stay short", async () => {
+test("slash command replies stay full after a rating button", async () => {
   const { db } = setup();
   const slash = async (commandName, opts, when) => {
     let out;
@@ -118,10 +128,33 @@ test("slash command replies stay full after a rating button, typed ones stay sho
   const next = await tap(reminder, 3);
   assert.match(next.content, /^☀️ Slept: .*evening 3\/10/);
   assert.match((await tap(next, 9)).content, /morning 9\/10$/);
+});
 
-  const [typed] = await chat(db, "1", 'gn "hi"', at("2026-01-11T23:00"));
-  assert.match(typed.content, /^🌙 11:00 PM\n/);
-  assert.equal((await tap(typed, 5)).content, "🌙 11:00 PM");
+test("a typed gn only gets a reaction, and its questions go away once answered", async () => {
+  const { db } = setup();
+  const idOf = ({ components }, n) => components[0].toJSON().components[n - 1].custom_id;
+  assert.deepEqual(await chat(db, "1", "gn !5", at("2026-01-09T23:00")), [{ emoji: "🌙" }]);
+  assert.match((await chat(db, "1", "gm !5", at("2026-01-10T07:00")))[0].content, /^☀️ 11:00 PM → 7:00 AM, \*\*8h\*\*$/);
+  assert.deepEqual(await chat(db, "1", "gn nap", at("2026-01-10T13:00")), [{ emoji: "😴" }]);
+  await chat(db, "1", "gm", at("2026-01-10T14:00"));
+
+  const [moon, rating] = await chat(db, "1", "gn", at("2026-01-10T23:00"));
+  assert.deepEqual(moon, { emoji: "🌙" });
+  assert.match(rating.content, /^\*\*How energetic were you today/);
+  assert.deepEqual(await press(db, "1", idOf(rating, 4)), { emoji: "🌙", deleted: true });
+  assert.equal(db.getOpenSleep("1").evening_rating, 4);
+
+  // Am/pm first, then the rating, in the same message.
+  const [which] = await chat(db, "2", "gn 8:54", at("2026-01-10T12:00"));
+  const next = await press(db, "2", idOf(which, 1));
+  assert.equal(next.emoji, "🌙");
+  assert.match(next.update.content, /^\*\*How energetic/);
+
+  // Without permission to react, or if the gn was deleted, it replies as text.
+  const react = async () => { throw new Error("Missing Permissions"); };
+  const [text] = await chat(db, "3", "gn", at("2026-01-10T23:00"), { react });
+  assert.match(text.content, /^🌙 11:00 PM\n\*\*How energetic/);
+  assert.equal((await press(db, "3", idOf(text, 5), false)).update.content, "🌙 11:00 PM");
 });
 
 test("slash commands are valid and follow the same rules", async () => {
@@ -162,7 +195,7 @@ test("buttons saved before an update keep working", async () => {
   // Field names as they are stored in the live database.
   const choices = [{ label: "8", request: { ...base, kind: "RATING", rating: 8, label: "!8", sleepId: 1, field: "evening_rating", older: false } }];
   db.addButtons({ key: "k", askedBy: "1", choices, expiresMs: Date.now() + 1000 });
-  assert.match((await press(db, "1", "ask:k:0")).update.content, /^🌙 11:00 PM$/);
+  assert.deepEqual(await press(db, "1", "ask:k:0"), { emoji: "🌙", deleted: true });
   assert.equal(db.getSleep("1", 1).evening_rating, 8);
 });
 
