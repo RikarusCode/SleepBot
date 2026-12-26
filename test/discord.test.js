@@ -9,11 +9,20 @@ const { postIfDue } = require("../src/discord/weekly-post");
 const { PT, at, setup } = require("./helpers");
 
 // Stand-ins for Discord's objects.
+let edits = []; // changes to messages the bot sent earlier
+let lastId = 0;
+const nextId = () => String(++lastId);
+const channel = {
+  messages: {
+    delete: async (id) => edits.push({ id, deleted: true }),
+    edit: async (id, { content, components }) => edits.push({ id, content, buttons: components.length }),
+  },
+};
 const context = (db) => ({
   db,
   adminUserId: "99",
   channelId: "c",
-  client: { users: { fetch: async (id) => ({ id, username: `user${id}` }) } },
+  client: { users: { fetch: async (id) => ({ id, username: `user${id}` }) }, channels: { fetch: async () => channel } },
 });
 
 // Sends a chat message and returns everything the bot sent back.
@@ -25,7 +34,7 @@ async function chat(db, userId, content, nowMs = Date.now(), overrides = {}) {
     createdTimestamp: nowMs,
     guild: null,
     author: { id: userId, username: `user${userId}`, send: async (m) => out.push(m) },
-    reply: async (m) => out.push(m),
+    reply: async (m) => { const sent = { ...m, id: nextId() }; out.push(sent); return sent; },
     react: async (emoji) => out.push({ emoji }),
     ...overrides,
   };
@@ -34,7 +43,7 @@ async function chat(db, userId, content, nowMs = Date.now(), overrides = {}) {
 }
 
 // Presses a button and returns what the bot did with it.
-async function press(db, userId, customId, canReact = true) {
+async function press(db, userId, customId, canReact = true, id = nextId()) {
   const out = {};
   const interaction = {
     customId,
@@ -47,6 +56,7 @@ async function press(db, userId, customId, canReact = true) {
     editReply: async (m) => { out.update = m; },
     deleteReply: async () => { out.deleted = true; },
     message: {
+      id,
       fetchReference: async () => {
         if (!canReact) throw new Error("Unknown message");
         return { react: async (emoji) => { out.emoji = emoji; } };
@@ -54,6 +64,20 @@ async function press(db, userId, customId, canReact = true) {
     },
   };
   await handleInteraction(interaction, context(db));
+  return out;
+}
+
+// Runs a slash command and returns the public reply.
+async function slash(db, commandName, opts, when) {
+  let out;
+  const get = (key) => opts[key] ?? null;
+  await handleInteraction({
+    commandName, channelId: "c", user: { id: "1", username: "user1" }, guild: null, createdTimestamp: at(when),
+    isAutocomplete: () => false, isButton: () => false, isChatInputCommand: () => true,
+    options: { getString: get, getInteger: get, getBoolean: get, getUser: get, data: [] },
+    reply: async (m) => { out = { ...m, id: nextId() }; },
+    fetchReply: async () => out,
+  }, context(db));
   return out;
 }
 
@@ -102,29 +126,18 @@ test("rating buttons are laid out in rows Discord accepts", async () => {
 
 test("slash command replies stay full after a rating button", async () => {
   const { db } = setup();
-  const slash = async (commandName, opts, when) => {
-    let out;
-    const get = (key) => opts[key] ?? null;
-    await handleInteraction({
-      commandName, channelId: "c", user: { id: "1", username: "user1" }, guild: null, createdTimestamp: at(when),
-      isAutocomplete: () => false, isButton: () => false, isChatInputCommand: () => true,
-      options: { getString: get, getInteger: get, getBoolean: get, getUser: get, data: [] },
-      reply: async (m) => { out = m; },
-    }, context(db));
-    return out;
-  };
   const tap = async ({ components }, n) => (await press(db, "1", components[n > 5 ? 1 : 0].toJSON().components[(n - 1) % 5].custom_id)).update;
 
-  const night = await slash("gn", { note: "long day" }, "2026-01-09T23:00");
+  const night = await slash(db, "gn", { note: "long day" }, "2026-01-09T23:00");
   assert.match(night.content, /^🌙 In bed: \*\*Fri Jan 9, 11:00 PM PT\*\* · "long day"\n/);
   assert.equal((await tap(night, 7)).content, '🌙 In bed: **Fri Jan 9, 11:00 PM PT** · 7/10 · "long day"');
-  const morning = await slash("gm", { note: "ok" }, "2026-01-10T07:00");
+  const morning = await slash(db, "gm", { note: "ok" }, "2026-01-10T07:00");
   assert.match((await tap(morning, 4)).content, /^☀️ Slept: .*PT, \*\*8h\*\* · evening 7\/10 · morning 4\/10 · "ok"$/);
 
   // The am/pm question and last night's reminder keep it too.
-  const which = await slash("gn", { time: "11:00" }, "2026-01-11T01:00");
+  const which = await slash(db, "gn", { time: "11:00" }, "2026-01-11T01:00");
   await tap(which, 2);
-  const reminder = await slash("gm", {}, "2026-01-11T07:00");
+  const reminder = await slash(db, "gm", {}, "2026-01-11T07:00");
   const next = await tap(reminder, 3);
   assert.match(next.content, /^☀️ Slept: .*evening 3\/10/);
   assert.match((await tap(next, 9)).content, /morning 9\/10$/);
@@ -157,6 +170,45 @@ test("a typed gn only gets a reaction, and its questions go away once answered",
   assert.equal((await press(db, "3", idOf(text, 5), false)).update.content, "🌙 11:00 PM");
 });
 
+test("typing a rating removes the question too", async () => {
+  const { db } = setup();
+  edits = [];
+  const [, asked] = await chat(db, "1", "gn", at("2026-01-09T23:00"));
+  assert.match((await chat(db, "1", "!7", at("2026-01-09T23:01")))[0].content, /^✅ \*\*7\/10\*\*/);
+  assert.deepEqual(edits, [{ id: asked.id, deleted: true }]);
+  assert.equal(db.getOpenSleep("1").evening_rating, 7);
+
+  // A gm's question is part of its reply, so only the question goes.
+  edits = [];
+  const [gm] = await chat(db, "1", "gm", at("2026-01-10T07:00"));
+  await chat(db, "1", "!4", at("2026-01-10T07:01"));
+  await chat(db, "1", "!5", at("2026-01-10T07:02")); // nothing left to remove
+  assert.deepEqual(edits, [{ id: gm.id, content: "☀️ 11:00 PM → 7:00 AM, **8h**", buttons: 0 }]);
+
+  // Slash commands show the rating in the log.
+  edits = [];
+  const night = await slash(db, "gn", { note: "hi" }, "2026-01-10T23:00");
+  await chat(db, "1", "!6", at("2026-01-10T23:01"));
+  assert.deepEqual(edits, [{ id: night.id, content: '🌙 In bed: **Sat Jan 10, 11:00 PM PT** · 6/10 · "hi"', buttons: 0 }]);
+  await chat(db, "1", "gm !5", at("2026-01-11T07:00"));
+
+  // Last night's reminder, then this morning's question. /rate works as well.
+  await chat(db, "1", "gn", at("2026-01-11T23:00"));
+  edits = [];
+  const [reminder] = await chat(db, "1", "gm", at("2026-01-12T07:00"));
+  const [next] = await chat(db, "1", "!3", at("2026-01-12T07:01"));
+  assert.match(next.content, /^✅ .*\n.*do you feel now/);
+  await slash(db, "rate", { rating: 8 }, "2026-01-12T07:02");
+  assert.deepEqual(edits.map((e) => [e.id, e.content.split("\n").length, e.buttons]), [[reminder.id, 1, 0], [next.id, 1, 0]]);
+
+  // A question reached through an am/pm button.
+  edits = [];
+  const [which] = await chat(db, "2", "gn 8:54", at("2026-01-10T12:00"));
+  await press(db, "2", which.components[0].toJSON().components[0].custom_id, true, which.id);
+  await chat(db, "2", "!7", at("2026-01-10T12:01"));
+  assert.deepEqual(edits, [{ id: which.id, deleted: true }]);
+});
+
 test("slash commands are valid and follow the same rules", async () => {
   const { db } = setup();
   assert.equal(defineSlashCommands().map((c) => c.toJSON()).length, 10);
@@ -167,6 +219,7 @@ test("slash commands are valid and follow the same rules", async () => {
       commandName, channelId: "c", user: { id: userId, username: `user${userId}` }, guild: null, createdTimestamp: at(when),
       isAutocomplete: () => false, isButton: () => false, isChatInputCommand: () => true,
       options: { getString: get, getInteger: get, getBoolean: get, getUser: get, data: Object.entries(opts).map(([name, value]) => ({ name, value })) },
+      fetchReply: async () => ({ id: nextId() }),
       reply: async (m) => { out = typeof m === "string" ? m : m.content; },
     }, context(db));
     return out;

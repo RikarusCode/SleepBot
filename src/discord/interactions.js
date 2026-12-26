@@ -4,7 +4,7 @@ const { parseClock } = require("../core/time");
 const { extractDate } = require("../core/dates");
 const { resolveZone, explainZone, suggestZones } = require("../core/zones");
 const { handleRequest } = require("../core/requests");
-const { toMessage, handleButton } = require("./buttons");
+const { toMessage, rememberQuestion, closeQuestion, handleButton } = require("./buttons");
 const { runCommand } = require("./commands");
 const { isAdmin, resolveTarget } = require("./users");
 
@@ -44,7 +44,10 @@ async function handleSlashCommand(interaction, context) {
     const request = commandName === "rate" ? readRating(options) : readCheckin(commandName, options);
     if (request.problem) return replyPrivately(interaction, `⚠️ ${request.problem} Nothing was logged.`);
     const reply = handleRequest(context.db, { ...request, userId: user.id, username: user.username, nowMs, isFull: true });
-    return interaction.reply(toMessage(context.db, reply, requester.id));
+    await interaction.reply(toMessage(context.db, reply, requester.id));
+    if (reply.asking) rememberQuestion(context.db, reply, (await interaction.fetchReply()).id);
+    await closeQuestion(context, reply);
+    return;
   }
 
   // The export can take longer than the 3 seconds Discord allows for a reply.

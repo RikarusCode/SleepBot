@@ -191,7 +191,8 @@ function questionQueries(db) {
   const deleteExpired = db.prepare("DELETE FROM buttons WHERE expires_ms < ?");
 
   return {
-    // The rating question a user was asked last: { sleepId, field, older }
+    // The rating question a user was asked last: { sleepId, field, older, isFull, text },
+    // plus { messageId, isAlone } once it has been sent.
     getQuestion: (userId) => {
       const row = getQuestion.get(userId);
       return row ? JSON.parse(row.data_json) : null;

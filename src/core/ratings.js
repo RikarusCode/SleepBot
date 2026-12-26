@@ -37,7 +37,7 @@ function ask(db, request, sleep, text, field, isOld) {
   // Buttons are stored in the database, so these names have to stay the same.
   const about = { sleepId: sleep.id, field, older: isOld };
   const base = { userId, username, nowMs, isFull, ...about };
-  db.setQuestion(userId, about);
+  db.setQuestion(userId, { ...about, isFull, text });
 
   const choices = Array.from({ length: 10 }, (_, i) => ({
     label: String(i + 1),
@@ -45,7 +45,7 @@ function ask(db, request, sleep, text, field, isOld) {
   }));
   if (isOld || isReminder) choices.push({ label: "Skip", quiet: true, request: { ...base, kind: "SKIP" } });
   const question = questionText(field, isOld, isReminder);
-  return { text: `${text}\n${question}`, question, choices };
+  return { text: `${text}\n${question}`, question, choices, asking: userId };
 }
 
 function questionText(field, isOld, isReminder) {
@@ -72,7 +72,14 @@ function handleRating(db, request) {
 
   const text = isButton ? formatSaved(saved, request.isFull) : `✅ **${rating}/10** for your ${ratedEvent(saved, field)}.`;
   const reply = askAboutMorning(db, request, saved, text, field, about?.older ?? true);
-  return isButton ? withReaction(reply, saved, request.isFull) : reply;
+  if (isButton) return withReaction(reply, saved, request.isFull);
+  return about?.messageId ? { ...reply, answered: withoutQuestion(about, saved) } : reply;
+}
+
+// What the message that asked should say now. Null if it was only the question.
+function withoutQuestion({ messageId, isAlone, isFull, text }, sleep) {
+  if (isAlone) return { messageId, text: null };
+  return { messageId, text: isFull ? formatSaved(sleep, isFull) : text };
 }
 
 function ratedEvent(sleep, field) {

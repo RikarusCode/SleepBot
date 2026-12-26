@@ -8,6 +8,10 @@
 // Reply: { text } or, when the bot has a question, { text, choices }
 //   Each choice has a label and either the request to run next or a final text.
 //   Choices are stored in the database, so they must stay plain JSON.
+//   A rating question also has `question`, its text without the rest of the
+//   reply, and `asking`, the user it's for.
+//   `reaction` is an emoji that can stand in for everything but the question.
+//   `answered` is { messageId, text }: an earlier question that is now settled.
 const { handleGoodNight, handleGoodMorning } = require("./checkin");
 const { handleRating, handleSkip } = require("./ratings");
 

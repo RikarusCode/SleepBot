@@ -41,7 +41,25 @@ async function react(reply, getMessage) {
     console.error("Could not add a reaction, so replying instead:", error.message);
     return reply;
   }
-  return reply.choices ? { text: reply.question, choices: reply.choices } : null;
+  return reply.choices ? { ...reply, text: reply.question, isAlone: true } : null;
+}
+
+// Notes which message asked for a rating, so that typing one can settle it.
+function rememberQuestion(db, { asking, isAlone = false }, messageId) {
+  const question = asking && db.getQuestion(asking);
+  if (question) db.setQuestion(asking, { ...question, messageId, isAlone });
+}
+
+// Removes a question that was answered by typing a rating instead of tapping one.
+async function closeQuestion({ client, channelId }, { answered }) {
+  if (!answered) return;
+  try {
+    const { messages } = await client.channels.fetch(channelId);
+    if (answered.text == null) await messages.delete(answered.messageId);
+    else await messages.edit(answered.messageId, { content: answered.text, components: [] });
+  } catch (error) {
+    console.error("Could not remove an answered question:", error.message);
+  }
 }
 
 function styleOf({ danger, quiet }) {
@@ -74,14 +92,19 @@ async function handleButton(interaction, { db }) {
   const reply = choice.request ? handleRequest(db, choice.request) : { text: choice.text };
   if (!reply.reaction) {
     await interaction.update(toMessage(db, reply, question.askedBy));
+    rememberQuestion(db, reply, interaction.message.id);
     return;
   }
 
   // The reaction goes on the gn itself, and an answered question is removed.
   await interaction.deferUpdate();
   const remaining = await react(reply, () => interaction.message.fetchReference());
-  if (remaining) await interaction.editReply(toMessage(db, remaining, question.askedBy));
-  else await interaction.deleteReply();
+  if (!remaining) {
+    await interaction.deleteReply();
+    return;
+  }
+  await interaction.editReply(toMessage(db, remaining, question.askedBy));
+  rememberQuestion(db, remaining, interaction.message.id);
 }
 
-module.exports = { toMessage, react, handleButton };
+module.exports = { toMessage, react, rememberQuestion, closeQuestion, handleButton };
